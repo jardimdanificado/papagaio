@@ -1,23 +1,18 @@
 # Louco AOT Transpiler Example
 
-This example demonstrates how to use Papagaio's plugin system to build an Ahead-Of-Time (AOT) transpiler for Louro math expressions directly into C code, without modifying Papagaio's core.
+This example demonstrates how a host can register commands for an Ahead-Of-Time (AOT) transpiler from Louro math expressions into C code, without modifying Papagaio's core.
 
 ## Files
-- `aot_plugin.c`: The C plugin that registers `$aot_thunks` and `$aot_c` commands. It uses Papagaio's internal Louro engine to parse the expression and walk the AST to generate C code.
-- `aot_template.pap`: The Papagaio template that loads the plugin and formats the generated C code into a complete C file.
+- `aot_plugin.c`: C command handlers for `$aot_thunks` and `$aot_c`. The host must link and register these handlers before processing text.
+- `aot_template.pap`: The Papagaio template that formats generated C code into a complete C file.
 - `my_env.h`: A sample environment header that defines variables (`player_x`, `speed`, etc.) used in the script.
 - `script.txt`: A sample Louro expression.
 
-## How to Compile and Run
+## Host Integration
 
-1. Compile the plugin into a shared library:
+Compile the handlers into an object file:
 ```bash
-gcc -shared -fPIC -I../../src -DENV_HEADER='"my_env.h"' aot_plugin.c -o aot_plugin.so
+gcc -c -fPIC -I../../src -DENV_HEADER='"my_env.h"' aot_plugin.c -o aot_plugin.o
 ```
 
-2. Run the transpiler using Papagaio:
-```bash
-../../papagaio aot_template.pap "$(cat script.txt)"
-```
-
-The output will be the complete, transpiled C code of your script!
+Link the object into a host program and register its handlers with `papagaio_register_command()`. Papagaio no longer loads shared libraries from templates.

@@ -73,7 +73,7 @@ int papagaio_register_modifier(Papagaio *ctx, const char *name,
 - Return a **heap-allocated** string to store as the capture value (freed by the engine)
 - Return `NULL` or an empty string to fail the match (like a typed modifier mismatch)
 
-**Example plugin** (`plugins/modifiers/papagaio_mod_alpha.c`):
+Register custom modifiers directly through the C API:
 ```c
 #include "papagaio.h"
 #include <ctype.h>
@@ -94,30 +94,14 @@ static char *alpha_modifier(const char *match, const char *modifier,
     return res;
 }
 
-int papagaio_plugin_init(Papagaio *ctx)
-{
-    return papagaio_register_modifier(ctx, "alpha", alpha_modifier, NULL);
-}
+Papagaio *ctx = papagaio_open();
+papagaio_register_modifier(ctx, "alpha", alpha_modifier, NULL);
 ```
 
-Build as a shared library and load via `$import`:
-```sh
-cc -shared -fPIC -I/path/to/papagaio/src -o alpha.so alpha.c
-```
-```text
-$import{./alpha.so}
-$pattern {$v$alpha} {[$v]}
-Hello
-```
-*Output: `[HELLO]`*
+The host application must link the modifier and register it before processing text.
 
-Modifier names support alphanumeric characters and underscores, enabling argument-passing through the name itself. The length-modifier plugin (`plugins/modifiers/papagaio_mod_len.c`) uses this to encode min/max bounds:
-```text
-$import{./mod_len.so}
-$pattern {$p$len_3_8} {[$p]}
-abcdefg
-```
-*Output: `[abcdefg]`* (length 7 is within bounds)
+Modifier names support alphanumeric characters and underscores, enabling argument-passing through the name itself. The length-modifier example (`examples/modifiers/papagaio_mod_len.c`) uses this to encode min/max bounds:
+The host application must link the modifier and register it before processing text.
 
 Related C API functions:
 - `papagaio_has_modifier(ctx, "name")` — check if a modifier is registered
@@ -200,75 +184,9 @@ const char *f = "$args$1";  // "-O3"
 
 ---
 
-## Plugin System (`$import`)
+## C Extensions
 
-Papagaio supports native shared-library plugins loaded at runtime via the **`$import{path}`** directive. This is a **CLI-only** feature (requires `./papagaio` or a program that calls `papagaio_set_cli_mode(ctx, 1)`). When used outside of CLI mode, `$import` emits literally.
-
-### How it works
-
-1. The engine calls `dlopen()` (POSIX) or `LoadLibrary()` (Windows) to load the specified `.so`/`.dll`.
-2. It looks up the symbol `papagaio_plugin_init` and calls it with the current `Papagaio *ctx`.
-3. The plugin can then register custom commands, modifiers, and finalizers using the C API.
-
-### Plugin entry point
-
-```c
-#include "papagaio.h"
-
-int papagaio_plugin_init(Papagaio *ctx);
-```
-
-### Building a plugin
-
-```sh
-cc -shared -fPIC -I/path/to/papagaio/src -o my_plugin.so my_plugin.c
-```
-
-### Usage in a template
-
-```text
-$import{./plugins/modifiers/alpha.so}
-$pattern {$v$alpha} {[$v]}
-Hello
-```
-*Output: `[HELLO]`*
-
-The path argument is **processed recursively** before loading, so you can use variables:
-
-```text
-$PLUGIN_DIR$from{./plugins}
-$import{$PLUGIN_DIR/modifiers/alpha.so}
-```
-
-### Plugin capabilities
-
-Plugins can call any API function on the provided `ctx`:
-
-| Function | Purpose |
-|---|---|
-| `papagaio_register_command(ctx, name, handler, ud)` | Register a `$name{args}` command |
-| `papagaio_register_modifier(ctx, name, handler, ud)` | Register a `$var$name` modifier |
-| `papagaio_register_math_generic(ctx, name, func, arity, ...)` | Register a `$math` function |
-| `papagaio_add_finalizer(ctx, fn, ud)` | Register cleanup called at `papagaio_close` |
-| `papagaio_clear_commands(ctx)` | Remove all registered commands |
-| `papagaio_clear_modifiers(ctx)` | Remove all registered modifiers |
-
-### Built-in plugins
-
-Example plugins live in `plugins/`:
-
-| Plugin | Description |
-|---|---|
-| `plugins/modifiers/alpha.so` | Matches only alphabetic text, uppercases |
-| `plugins/modifiers/alphanum.so` | Matches only alphanumeric text |
-| `plugins/modifiers/email.so` | Validates and extracts email addresses |
-| `plugins/modifiers/len.so` | Validates text length with min/max bounds |
-| `plugins/tcc/tcc.so` | JIT-compile C code at runtime via TCC |
-
-Build all modifier plugins:
-```sh
-make -C plugins/modifiers clean all
-```
+Hosts can register custom commands and modifiers before processing text. Papagaio does not load shared libraries from templates.
 
 ---
 

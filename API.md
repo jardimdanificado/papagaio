@@ -78,37 +78,6 @@ papagaio_has_modifier(ctx, "mymod");   // → 1 (true)
 papagaio_clear_modifiers(ctx);         // Remove all modifiers
 ```
 
-#### Plugins
-
-Papagaio supports loading native shared libraries at runtime via the `$import{path}` directive (**CLI-only**). The library must export:
-
-```c
-int papagaio_plugin_init(Papagaio *ctx);
-```
-
-Inside `init`, the plugin can register commands, modifiers, and finalizers:
-
-```c
-int papagaio_plugin_init(Papagaio *ctx) {
-    papagaio_register_command(ctx, "mycmd", my_command, NULL);
-    papagaio_register_modifier(ctx, "mymod", my_modifier, NULL);
-    papagaio_add_finalizer(ctx, my_cleanup, NULL);
-    return 0;
-}
-```
-
-Build with:
-```sh
-cc -shared -fPIC -I/path/to/papagaio/src -o my_plugin.so my_plugin.c
-```
-
-Use in a template:
-```text
-$import{./my_plugin.so}
-$pattern {$v$mymod} {[$v]}
-Hello
-```
-
 ### Extending Louro (Mathematical and Logical Operations)
 
 The Louro engine supports registering custom functions, operators, and logical blocks directly into the mathematical evaluator. The macros automatically detect arity (0-16 arguments) and handle closure pointers.

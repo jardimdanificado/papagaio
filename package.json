@@ -9,11 +9,14 @@
   "files": [
     "dist/wasm/",
     "bin/",
-    "README.md"
+    "README.md",
+    "tests/test.js",
+    "tests/tests.json",
+    "tests/test_wrapper.js"
   ],
   "type": "module",
   "scripts": {
-    "test": "node tests/test.js"
+    "test": "node tests/test.js && node tests/test_wrapper.js"
   },
   "repository": {
     "type": "git",

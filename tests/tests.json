@@ -1163,6 +1163,12 @@
       "name": "Code Generation: $normalize evaluating generated Papagaio code",
       "code": "$pattern{GENERATE_CODE}{$pattern{MACRO}{10} MACRO} $normalize{GENERATE_CODE}",
       "expected": "10"
+    },
+    {
+      "id": 196,
+      "name": "Removed dynamic library directive stays literal",
+      "code": "$import{./plugin.so}",
+      "expected": "$import{./plugin.so}"
     }
   ]
 }

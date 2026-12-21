@@ -12,15 +12,13 @@ typedef struct Papagaio Papagaio;
 /**
  * Papagaio — Modular Plugin-Based Text Processing & Pattern Matching Engine (C-First)
  *
- * This is a C library which uses a plugin architecture to support various
- * scripting languages (Lua, QuickJS, etc) and custom commands via $include{}.
- * $import{} is a CLI-only directive to dynamically load plugins at runtime.
+ * This is a C library with custom commands and modifiers registered by the host.
  *
  * ---------------------------------------------------------------------
  * C API
  *
  *   Papagaio *papagaio_open()           -- create context
- *   void      papagaio_close(ctx)       -- destroy context and unload plugins
+ *   void      papagaio_close(ctx)       -- destroy context
  *
  *   char *papagaio_process(input, ...)              -- NULL-terminated pairs
  *   char *papagaio_process_ex(input, sig, o, c, ...)
@@ -36,13 +34,11 @@ Papagaio  *papagaio_open(void);
 void       papagaio_close(Papagaio *ctx);
 void       papagaio_set_args(Papagaio *ctx, int argc, char **argv);
 void       papagaio_get_args(Papagaio *ctx, int *argc, char ***argv);
-void       papagaio_set_cli_mode(Papagaio *ctx, int enabled);
 
 /* Extensibility Definitions */
 typedef char *(*PapCommandHandler)(Papagaio *ctx, const char *name, int argc, const char **argv, const size_t *argl, void *userdata);
 typedef char *(*PapModifierHandler)(const char *match, const char *modifier, size_t match_len, size_t mod_len, void *userdata);
 typedef void (*PapFinalizer)(void *userdata);
-typedef int (*PapagaioPluginInit)(Papagaio *ctx);
 
 int   papagaio_has_command(Papagaio *ctx, const char *name);
 int   papagaio_register_command(Papagaio *ctx, const char *name, PapCommandHandler handler, void *ud);
