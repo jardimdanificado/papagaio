@@ -68,7 +68,17 @@ int main(int argc, char **argv) {
     }
 
     char *output = papagaio_process_text(ctx, input, len);
-    
+
+    if (!output) {
+        const char *err = papagaio_last_error(ctx);
+        if (err) {
+            fprintf(stderr, "Error: %s\n", err);
+            free(input);
+            papagaio_close(ctx);
+            return 1;
+        }
+    }
+
     if (output) {
         printf("%s", output);
         free(output);

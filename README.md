@@ -433,7 +433,7 @@ $math{ sqrt(16) * pi() }       → 12.56637...
 
 ---
 
-## Execution Control (`$once`, `$normalize`, `$never`)
+## Execution Control (`$once`, `$normalize`, `$never`, `$strict`)
 
 Papagaio operates as a one-pass text evaluator by default to ensure deterministic transpilation and avoid infinite recursion. To control the depth of evaluation dynamically, Papagaio provides explicit execution barriers.
 
@@ -446,10 +446,15 @@ Recursively evaluates the content **until it stops changing** (up to a safe inte
 ### `$never{...}`
 Completely escapes evaluation. The contents are extracted early and bypassed during all engine passes, ensuring that no patterns, math blocks, or variables inside the block are touched. The raw text is safely emitted exactly as it was written.
 
+### `$strict{...}`
+Enables strict error handling inside the block only. A `$math{...}` expression that fails to parse or evaluate becomes a hard error instead of silently producing an empty string: the failing expression emits nothing, `papagaio_process_text` returns `NULL`, and `papagaio_last_error` reports the failing expression. The CLI prints `Error: <message>` to stderr and exits with status 1. Blocks may be nested; the previous mode is restored when the block ends, and the error state is reset on the next top-level call.
+
 ### Examples
 ```text
 $once{ $pattern{A}{10} A }        → 10 (A remains unbound in outer scope)
 $never{ $math{2+3} }              → $math{2+3}
+$strict{ $math{2 + 2} }           → 4
+$strict{ $math{1 + } }            → hard error (no output)
 ```
 
 ## Flow Control Operators

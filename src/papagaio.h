@@ -172,6 +172,10 @@ char *papagaio_process_text(Papagaio   *ctx,
                             const char *input,
                             size_t      len);
 
+/* Last error recorded by the most recent top-level papagaio_process_text call.
+   Returns NULL when that call had no error. The string is owned by ctx. */
+const char *papagaio_last_error(Papagaio *ctx);
+
 #ifdef __cplusplus
 }
 #endif

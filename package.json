@@ -1,6 +1,6 @@
 {
   "name": "papagaio",
-  "version": "0.44.3",
+  "version": "0.44.5",
   "description": "easy yet powerful preprocessor",
   "main": "dist/wasm/papagaio.js",
   "bin": {

@@ -112,6 +112,14 @@ class Papagaio {
       this._callbackError = null;
       outPtr = this._module._papagaio_process_text(this._ctx, textPtr, textLen);
       if (this._callbackError) throw this._callbackError;
+      if (!outPtr) {
+        let message = 'Papagaio processing failed.';
+        if (typeof this._module._papagaio_last_error === 'function') {
+          const errPtr = this._module._papagaio_last_error(this._ctx);
+          if (errPtr) message = this._module.UTF8ToString(errPtr);
+        }
+        throw new Error(message);
+      }
       return this._module.UTF8ToString(outPtr);
     } finally {
       this._module._free(textPtr);

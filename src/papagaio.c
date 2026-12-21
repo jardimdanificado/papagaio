@@ -138,6 +138,8 @@ struct Papagaio {
     int          disable_sandbox;
     int          disable_patterns;
     int          normalize_mode;
+    int          strict_depth;
+    char        *error_msg;
 
     /* original document for $document$original */
     char        *original_doc;
@@ -194,6 +196,18 @@ static void sb_append_char(StrBuf *b, char c)
 static void sb_free(StrBuf *b)
 {
     free(b->data); b->data = NULL; b->len = 0; b->cap = 0;
+}
+
+/* Record the first error of a top-level processing call. */
+static void pap_set_error(Papagaio *ctx, const char *fmt, ...)
+{
+    if (!ctx || ctx->error_msg) return;
+    va_list ap;
+    va_start(ap, fmt);
+    char buf[256];
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    ctx->error_msg = strdup(buf);
 }
 
 /* =========================================================================
@@ -2076,6 +2090,8 @@ Papagaio *papagaio_open(void)
     ctx->disable_sandbox = 0;
     ctx->disable_patterns = 0;
     ctx->normalize_mode = 0;
+    ctx->strict_depth = 0;
+    ctx->error_msg = NULL;
     ctx->original_doc = NULL; ctx->original_len = 0;
     papagaio_register_command(ctx, "include", include_handler, NULL);
     return ctx;
@@ -2116,6 +2132,7 @@ void papagaio_close(Papagaio *ctx)
         ctx->current_scope = parent;
     }
     if (ctx->original_doc) free(ctx->original_doc);
+    if (ctx->error_msg) free(ctx->error_msg);
     free(ctx);
 }
 
@@ -2461,6 +2478,29 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
             }
 
             if (klen > 0) {
+                /* $strict{...} logic: enable strict error handling only inside the block */
+                if (klen == 6 && memcmp(src + ks, "strict", 6) == 0) {
+                    size_t sj = j;
+                    while (j < len && isspace((unsigned char)src[j])) j++;
+                    if (j < len && str_pfx(src + j, sym->open)) {
+                        StrView blk;
+                        j = (size_t)extract_block(src, (int)j, (StrView){sym->open, strlen(sym->open)}, (StrView){sym->close, strlen(sym->close)}, &blk);
+                        char *arg = (char*)malloc(blk.len + 1);
+                        if (arg) {
+                            memcpy(arg, blk.ptr, blk.len); arg[blk.len] = '\0';
+                            int old_strict = ctx->strict_depth;
+                            ctx->strict_depth++;
+                            char *res = papagaio_process_text(ctx, arg, blk.len);
+                            ctx->strict_depth = old_strict;
+                            if (res && !ctx->error_msg) sb_append_n(&out, res, strlen(res));
+                            free(res);
+                            free(arg);
+                        }
+                        i = j; continue;
+                    }
+                    j = sj;
+                }
+
                 /* 1. Dynamic Symbol Operators */
                 if (klen == 5 && memcmp(src + ks, "sigil", 5) == 0) {
                     sb_append_n(&out, sym->sigil, strlen(sym->sigil));
@@ -2532,18 +2572,24 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                         LouroVariable scope[] = { LOURO_STD, LOURO_MATH };
                         int count = sizeof(scope) / sizeof(scope[0]);
                         LouroExpression *expr = louro_compile_ex(arg, scope, count, papagaio_louro_lookup, ctx, &err);
-                        free(arg);
                         if (expr) {
                             double result = louro_evaluate(expr);
                             louro_free(expr);
-                            char res_buf[64];
-                            if (result == (long long)result) {
-                                snprintf(res_buf, sizeof(res_buf), "%lld", (long long)result);
+                            if (ctx->strict_depth > 0 && isnan(result)) {
+                                pap_set_error(ctx, "$math{%s}: evaluation failed", arg);
                             } else {
-                                snprintf(res_buf, sizeof(res_buf), "%g", result);
+                                char res_buf[64];
+                                if (result == (long long)result) {
+                                    snprintf(res_buf, sizeof(res_buf), "%lld", (long long)result);
+                                } else {
+                                    snprintf(res_buf, sizeof(res_buf), "%g", result);
+                                }
+                                sb_append_n(&out, res_buf, strlen(res_buf));
                             }
-                            sb_append_n(&out, res_buf, strlen(res_buf));
+                        } else if (ctx->strict_depth > 0) {
+                            pap_set_error(ctx, "$math{%s}: invalid expression", arg);
                         }
+                        free(arg);
                         j = (size_t)next;
                         if (j < len && src[j] == '$') { j++; while (j < len && isspace((unsigned char)src[j])) j++; }
                         i = j; continue;
@@ -3401,6 +3447,7 @@ char *papagaio_process_text(Papagaio *ctx, const char *input, size_t len)
 
     ctx->depth++;
     if (ctx->depth == 1) {
+        if (ctx->error_msg) { free(ctx->error_msg); ctx->error_msg = NULL; }
         clear_scope(ctx->current_scope);
         if (ctx->original_doc) free(ctx->original_doc);
         ctx->original_doc = (char*)malloc(len + 1);
@@ -3420,6 +3467,7 @@ char *papagaio_process_text(Papagaio *ctx, const char *input, size_t len)
     if (prio_res) {
         if (ctx->depth > 1 && !ctx->disable_sandbox) pop_scope(ctx);
         ctx->depth--;
+        if (ctx->depth == 0 && ctx->error_msg) { free(prio_res); return NULL; }
         return prio_res;
     }
 
@@ -3532,5 +3580,14 @@ char *papagaio_process_text(Papagaio *ctx, const char *input, size_t len)
         pop_scope(ctx);
     }
     ctx->depth--;
+    if (ctx->depth == 0 && ctx->error_msg) {
+        free(final);
+        return NULL;
+    }
     return final;
+}
+
+const char *papagaio_last_error(Papagaio *ctx)
+{
+    return ctx ? ctx->error_msg : NULL;
 }

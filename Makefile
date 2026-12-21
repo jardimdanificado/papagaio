@@ -79,10 +79,15 @@ static: $(TARGET_A)
 
 test: test_c test_node
 
-test_c: $(TARGET_A)
+test_c: $(TARGET_A) $(TARGET_BIN)
 	$(CC) $(CFLAGS) -o tests/test_bin tests/test.c $(TARGET_A) $(LDFLAGS)
 	@echo "=== Starting Papagaio C Tests ==="
 	./tests/test_bin
+	$(CC) $(CFLAGS) -o tests/test_strict_bin tests/test_strict.c $(TARGET_A) $(LDFLAGS)
+	@echo "=== Starting Papagaio Strict Mode Tests ==="
+	./tests/test_strict_bin
+	@echo "=== Starting Papagaio Strict CLI Tests ==="
+	./tests/test_strict.sh ./$(TARGET_BIN)
 
 test_node: wasm
 	@if command -v node > /dev/null 2>&1; then \
@@ -129,7 +134,7 @@ wasm: src/papagaio.c src/papagaio.h
 		-s MODULARIZE=1 \
 		-s EXPORT_ES6=1 \
 		-s SINGLE_FILE=1 \
-		-s "EXPORTED_FUNCTIONS=['_papagaio_open', '_papagaio_close', '_papagaio_set_args', '_papagaio_process_text', '_papagaio_register_command', '_papagaio_register_modifier', '_malloc', '_free']" \
+		-s "EXPORTED_FUNCTIONS=['_papagaio_open', '_papagaio_close', '_papagaio_set_args', '_papagaio_process_text', '_papagaio_last_error', '_papagaio_register_command', '_papagaio_register_modifier', '_malloc', '_free']" \
 		-s "EXPORTED_RUNTIME_METHODS=['ccall', 'cwrap', 'getValue', 'setValue', 'UTF8ToString', 'stringToUTF8', 'lengthBytesUTF8', 'addFunction', 'removeFunction']" \
 		-s ALLOW_MEMORY_GROWTH=1 \
 		-s ALLOW_TABLE_GROWTH=1 \
