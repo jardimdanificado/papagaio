@@ -290,9 +290,10 @@ The **`$from`** operator allows you to capture processed content and assign it t
 
 Every block operator or preprocessing field evaluated dynamically (such as inside `$from`, `$then`, `$else`, `$while`, `$repeat`, and `$until`) is executed in its own **local nested scope**.
 
-- **Sandboxing**: Any variable declared inside a local scope (e.g. `$B$from{local_val}` inside `$A$from{...}`) that does *not* exist in a parent scope is treated as a local variable. It will be completely destroyed and freed when the block finishes evaluating (sandboxed).
-- **Shadowing & Upward Updates**: If a variable updated inside a local scope already exists in a parent/ancestor scope, Papagaio avoids shadowing it. Instead, it propagates the update upwards, modifying the existing variable in the parent scope.
-- **Recursive Nesting**: Local scopes can be nested arbitrarily. Each child scope has full read/write access to variables in parent scopes, but parent or sibling scopes do not have access to variables declared exclusively in child scopes.
+- **Sandboxing**: Any variable declared inside a local scope is destroyed and freed when the block finishes evaluating.
+- **Local by Default**: `$from` writes only the current scope. It updates the name there if present, otherwise it creates it there. A same-named variable in a parent scope is shadowed, never updated from a nested block.
+- **Global Assignment**: `$global{NAME}{VALUE}` writes the root scope from anywhere, including inside `$from` blocks and nested scopes. `VALUE` is processed in the current scope before assignment.
+- **Recursive Nesting**: Local scopes can be nested arbitrarily. Each child scope can read variables from parent scopes, but parent or sibling scopes do not see variables declared exclusively in child scopes.
 
 ### Examples
 

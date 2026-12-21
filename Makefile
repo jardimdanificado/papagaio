@@ -86,6 +86,9 @@ test_c: $(TARGET_A) $(TARGET_BIN)
 	$(CC) $(CFLAGS) -o tests/test_strict_bin tests/test_strict.c $(TARGET_A) $(LDFLAGS)
 	@echo "=== Starting Papagaio Strict Mode Tests ==="
 	./tests/test_strict_bin
+	$(CC) $(CFLAGS) -o tests/test_scope_bin tests/test_scope.c $(TARGET_A) $(LDFLAGS)
+	@echo "=== Starting Papagaio Scope Tests ==="
+	./tests/test_scope_bin
 	@echo "=== Starting Papagaio Strict CLI Tests ==="
 	./tests/test_strict.sh ./$(TARGET_BIN)
 

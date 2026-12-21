@@ -1353,7 +1353,50 @@ static void pop_scope(Papagaio *ctx) {
     free(s);
 }
 
-/* Create or update a $NAME variable in ctx->current_scope->rules (same logic as $from). */
+/* Create or update a $NAME variable in one specific scope (no upward search). */
+static void pap_var_set_scope(Papagaio *ctx, const Symbols *sym, Scope *scope,
+                               const char *name, size_t nlen,
+                               const char *new_value)
+{
+    if (!ctx || !scope || !name || nlen == 0 || !new_value) return;
+    size_t sl = strlen(sym->sigil);
+    size_t ol = strlen(sym->open);
+    size_t cl = strlen(sym->close);
+    size_t pat_len = sl * 3 + nlen * 2 + 7 + ol + cl;
+    char *pat_str = (char *)malloc(pat_len + 1);
+    if (!pat_str) return;
+    char *p = pat_str;
+    memcpy(p, sym->sigil, sl); p += sl;
+    memcpy(p, sym->sigil, sl); p += sl;
+    memcpy(p, name, nlen);     p += nlen;
+    memcpy(p, sym->sigil, sl); p += sl;
+    memcpy(p, "aliases", 7);   p += 7;
+    memcpy(p, sym->open,  ol); p += ol;
+    memcpy(p, name, nlen);     p += nlen;
+    memcpy(p, sym->close, cl); p += cl;
+    *p = '\0';
+
+    for (int ri = 0; ri < scope->rule_count; ri++) {
+        if (scope->rules[ri].m && strcmp(scope->rules[ri].m, pat_str) == 0) {
+            free(scope->rules[ri].r);
+            scope->rules[ri].r = strdup(new_value);
+            free(pat_str);
+            return;
+        }
+    }
+
+    if (scope->rule_count + 1 > scope->rule_cap) {
+        scope->rule_cap = scope->rule_cap ? scope->rule_cap * 2 : 8;
+        scope->rules = (PatternPair *)realloc(scope->rules,
+                      sizeof(PatternPair) * scope->rule_cap);
+    }
+    scope->rules[scope->rule_count].m = pat_str;
+    scope->rules[scope->rule_count].r = strdup(new_value);
+    scope->rule_count++;
+}
+
+/* Create or update a $NAME variable, searching ctx->current_scope upward.
+   Other operators ($list, $compare, $byte, ...) rely on this upward behavior. */
 static void pap_var_update(Papagaio *ctx, const Symbols *sym,
                             const char *name, size_t nlen,
                             const char *new_value)
@@ -1393,14 +1436,8 @@ Scope *found_scope = NULL;
         found_scope->rules[found_idx].r = strdup(new_value);
         free(pat_str);
     } else {
-        if (ctx->current_scope->rule_count + 1 > ctx->current_scope->rule_cap) {
-            ctx->current_scope->rule_cap = ctx->current_scope->rule_cap ? ctx->current_scope->rule_cap * 2 : 8;
-            ctx->current_scope->rules = (PatternPair *)realloc(ctx->current_scope->rules,
-                          sizeof(PatternPair) * ctx->current_scope->rule_cap);
-        }
-        ctx->current_scope->rules[ctx->current_scope->rule_count].m = pat_str;
-        ctx->current_scope->rules[ctx->current_scope->rule_count].r = strdup(new_value);
-        ctx->current_scope->rule_count++;
+        free(pat_str);
+        pap_var_set_scope(ctx, sym, ctx->current_scope, name, nlen, new_value);
     }
 }
 
@@ -2617,10 +2654,40 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                 strncpy(var_name, src + ks_name, len_to_copy);
                                 var_name[len_to_copy] = '\0';
                                 
-                                pap_var_update(ctx, sym, var_name, name_len, processed_val);
+                                pap_var_set_scope(ctx, sym, ctx->current_scope, var_name, len_to_copy, processed_val);
                                 free(processed_val);
                             }
                             i = j_next; continue;
+                        }
+                    }
+                }
+
+                /* Check for $global{NAME}{VALUE} assignment syntax */
+                if (klen == 6 && memcmp(src + ks, "global", 6) == 0) {
+                    StrView so_g = { sym->open,  strlen(sym->open)  };
+                    StrView sc_g = { sym->close, strlen(sym->close) };
+                    size_t gj = j;
+                    while (gj < len && isspace((unsigned char)src[gj])) gj++;
+                    if (gj < len && str_pfx(src + gj, sym->open)) {
+                        StrView name_blk;
+                        size_t gnext = (size_t)extract_block(src, (int)gj, so_g, sc_g, &name_blk);
+                        size_t gj2 = gnext;
+                        while (gj2 < len && isspace((unsigned char)src[gj2])) gj2++;
+                        if (gj2 < len && str_pfx(src + gj2, sym->open)) {
+                            StrView val_blk;
+                            gnext = (size_t)extract_block(src, (int)gj2, so_g, sc_g, &val_blk);
+                            StrView nm = trim_sv(name_blk);
+                            char var_name[256];
+                            size_t len_to_copy = nm.len < 255 ? nm.len : 255;
+                            memcpy(var_name, nm.ptr, len_to_copy);
+                            var_name[len_to_copy] = '\0';
+
+                            char *processed_val = papagaio_process_text(ctx, val_blk.ptr, val_blk.len);
+                            if (processed_val) {
+                                pap_var_set_scope(ctx, sym, ctx->global_scope, var_name, len_to_copy, processed_val);
+                                free(processed_val);
+                            }
+                            i = gnext; continue;
                         }
                     }
                 }
@@ -3521,13 +3588,27 @@ char *papagaio_process_text(Papagaio *ctx, const char *input, size_t len)
         Scope *s = scopes[si];
         
         for (int i = 0; i < s->rule_count; i++) {
+            int is_aliases_rule = (s->rules[i].m &&
+                                   s->rules[i].m[0] == '$' &&
+                                   s->rules[i].m[1] == '$' &&
+                                   strstr(s->rules[i].m, "$aliases{") != NULL);
+
             /* If patterns are disabled, we ONLY allow aliases/variable rules */
-            if (ctx->disable_patterns) {
-                int is_aliases_rule = (s->rules[i].m && 
-                                       s->rules[i].m[0] == '$' && 
-                                       s->rules[i].m[1] == '$' && 
-                                       strstr(s->rules[i].m, "$aliases{") != NULL);
-                if (!is_aliases_rule) continue;
+            if (ctx->disable_patterns && !is_aliases_rule) continue;
+
+            /* Lexical shadowing: a variable defined in a closer scope wins. */
+            if (is_aliases_rule) {
+                int shadowed = 0;
+                for (int sj = si + 1; sj < scope_count && !shadowed; sj++) {
+                    for (int rj = 0; rj < scopes[sj]->rule_count; rj++) {
+                        if (scopes[sj]->rules[rj].m &&
+                            strcmp(scopes[sj]->rules[rj].m, s->rules[i].m) == 0) {
+                            shadowed = 1;
+                            break;
+                        }
+                    }
+                }
+                if (shadowed) continue;
             }
 
             StrBuf out; sb_init(&out);
@@ -3539,10 +3620,6 @@ char *papagaio_process_text(Papagaio *ctx, const char *input, size_t len)
                 Match m; m.ctx = ctx;
                 if (match_pattern(ctx, cur, (int)clen, &pat, (int)pos, &m)) {
                     char *r = apply_replacement_ex(s->rules[i].r, &m, &sym);
-                    int is_aliases_rule = (s->rules[i].m && 
-                                           s->rules[i].m[0] == '$' && 
-                                           s->rules[i].m[1] == '$' && 
-                                           strstr(s->rules[i].m, "$aliases{") != NULL);
                     if (is_aliases_rule) {
                         sb_append_n(&out, r, strlen(r));
                     } else {
