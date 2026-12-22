@@ -13,8 +13,12 @@ Papagaio is an embeddable text processing engine.
 
 ### Command Line Interface (CLI)
 ```sh
-# Process with patterns defined in the file or passed via -p
-papagaio -e '$pattern {hello $w} {Hi $w}' input.txt
+# Evaluate Papagaio source directly
+papagaio -e '$pattern{hello $w}{Hi $w} hello world'
+
+# Process a file or standard input
+papagaio input.pap
+papagaio - < input.pap
 ```
 
 ### C API
@@ -137,8 +141,8 @@ $pattern {$n$aliases{$x$int}{abc}} {VALUE: $n}
 - **`$document`**: Injects the current state of the document (alias for `$document$current`).
 - **`$document$original`**: Injects the initial, unprocessed input text. Useful for referencing the source even after multiple transformations.
 - **`$document$current`**: Injects the current state of the document during the pre-processing pass.
-- **`$include{path}` (CLI host command)**: Injects file content. The CLI registers this command; embedded hosts can register their own implementation.
-- **`$import{path}` (CLI host command)**: Loads a native library exporting `papagaio_plugin_init(Papagaio *)`. The plugin can register commands and modifiers; the CLI keeps it loaded until context shutdown. Embedded hosts own their loader and lifetime policy.
+- **`$include{path}` (native CLI host command)**: Reads and injects file content. The core does not provide filesystem access.
+- **`$import{path}` (native CLI host command)**: Loads a native library exporting `papagaio_plugin_init(Papagaio *)`. The plugin can register commands and modifiers. The CLI keeps it loaded until context shutdown; native plugins run with host process privileges.
 - **`$NAME$from{value}`**: Dynamically assigns a processed `value` to `$NAME`. The assignment itself is suppressed from the output, and the variable becomes available for exact-match replacement in the remaining document.
 
   ```text
@@ -187,7 +191,7 @@ const char *f = "$args$1";  // "-O3"
 
 ## C Extensions
 
-Hosts can register custom commands and modifiers before processing text. Papagaio does not load shared libraries from templates.
+Hosts register custom commands and modifiers through the C API. The core does not load libraries. The native CLI exposes `$import{path}` as a host command; other hosts choose their own loader or omit it.
 
 ---
 
@@ -238,7 +242,7 @@ To generate specific binary characters (such as null bytes) or handle complex AS
 - **`$ascii{code}`** (Block): E.g., `$ascii{0}` outputs a binary null byte (`\0`)
 
 ### Mathematical Evaluation
-The **`$math{...}`** operator allows native numerical processing and comparison directly on the preprocessor pipeline. Powered internally by `tinyexpr`, it supports floating point arithmetic, trigonometric functions, exponents, and logical evaluations. The mathematical string is processed recursively by Papagaio before being evaluated, meaning you can easily inject your workflow variables.
+The **`$math{...}`** operator evaluates numeric and logical expressions through the integrated Louro engine. It supports floating-point arithmetic, trigonometric functions, exponents, comparisons, and logic. Papagaio processes the expression first, so variables can supply values.
 
 ```text
 $X$from{5.5}
@@ -284,7 +288,7 @@ The **`$from`** operator allows you to capture processed content and assign it t
 `$NAME$from{...content...}`
 
 1. **Recursive Processing**: The `content` is fully processed (patterns, other assignments) before being stored.
-2. **Immediate Registration**: The variable is registered as an exact-match rule as soon as it is parsed. This allows for **chained assignments**.
+2. **Immediate Registration**: After `VALUE` is processed, the variable is registered before later text is evaluated. This allows for **chained assignments**.
 3. **Output Suppression**: The entire `$from` directive is removed from the output text.
 
 ### Lexical Scopes and Sandboxing
@@ -293,7 +297,9 @@ Every block operator or preprocessing field evaluated dynamically (such as insid
 
 - **Sandboxing**: Local variables and patterns are destroyed when their nested block finishes.
 - **Automatic Assignment**: Unqualified `$NAME$from{VALUE}` updates the nearest local definition first, then a global definition. If neither exists, it creates a local definition.
+- **Pattern Assignment**: Unqualified `$pattern{MATCH}{REPLACEMENT}` updates the nearest local rule with the same match, then the global rule. If neither exists, it creates a local rule.
 - **Explicit Scope**: Prefix assignments or pattern declarations with `$local` or `$global`, such as `$global$NAME$from{VALUE}` and `$global$pattern{MATCH}{REPLACEMENT}`.
+- The former `$global{NAME}{VALUE}` form is unsupported.
 - **Scope Lifetime**: Local definitions disappear when their block ends. Global definitions survive nested scopes but reset at the next top-level `papagaio_process_text()` call.
 - **Recursive Nesting**: Local scopes can be nested arbitrarily. Each child scope can read variables from parent scopes, but parent or sibling scopes do not see variables declared exclusively in child scopes.
 
@@ -447,7 +453,7 @@ $math{ sqrt(16) * pi() }       → 12.56637...
 Papagaio operates as a one-pass text evaluator by default to ensure deterministic transpilation and avoid infinite recursion. To control the depth of evaluation dynamically, Papagaio provides explicit execution barriers.
 
 ### `$once{...}`
-Forces the content inside to be fully evaluated **exactly one time** in an isolated sub-context before being returned to the parent string. The resulting output is "blinded" to the parent scope and will not trigger any further pattern replacements.
+Processes the content once in a nested scope with ordinary patterns disabled. The result does not trigger further pattern replacements in the parent pass.
 
 ### `$normalize{...}`
 Recursively evaluates the content **until it stops changing** (up to a safe internal limit). The final output is then returned to the parent scope, where it may trigger further pattern matching. This is ideal for deep transpilation and expanding generated code.

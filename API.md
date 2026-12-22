@@ -32,6 +32,23 @@ free(result);
 papagaio_close(ctx);
 ```
 
+Each top-level `papagaio_process_text()` call starts a fresh rule scope. Nested evaluation creates child scopes; use `$global` when a definition must survive its nested block during the current call.
+
+### Patterns and Scope
+
+Patterns use `$pattern{MATCH}{REPLACEMENT}`. Variable assignments use `$NAME$from{VALUE}`.
+
+```text
+$global$NAME$from{VALUE}
+$local$NAME$from{VALUE}
+$global$pattern{MATCH}{REPLACEMENT}
+$local$pattern{MATCH}{REPLACEMENT}
+```
+
+Without a qualifier, `$from` updates the nearest matching local definition, then a global definition. If neither exists, it creates a local definition. Local wins when both exist. Unqualified pattern declarations follow the same target selection. A closer scope shadows a parent rule with the same match pattern.
+
+`$global{NAME}{VALUE}` is not supported. Global variables and patterns last only until the next top-level processing call.
+
 ### High-Level One-Shot Evaluation
 
 If you don't need persistent context or custom extensions, you can use the quick one-shot functions:
@@ -128,7 +145,17 @@ async function main() {
 main();
 ```
 
-> **Note:** The current JS wrapper focuses on evaluation and argument passing. Native JS callback registration (to build custom `$commands` in JS) requires adding additional Emscripten glue code.
+The wrapper also supports synchronous JavaScript command callbacks:
+
+```javascript
+const p = new Papagaio();
+await p.init();
+p.registerCommand('greet', (_name, who = 'world') => `Hello, ${who}!`);
+console.log(p.process('$greet{Alice}')); // Hello, Alice!
+p.destroy();
+```
+
+The wrapper does not register filesystem or native-library commands. Browser and Node hosts can provide their own commands with `registerCommand()`.
 
 ---
 
@@ -141,9 +168,17 @@ The standard Papagaio binary (built via `make`) provides a fast native CLI for e
 # Evaluate a file and print to stdout
 ./papagaio template.pap
 
+# Evaluate source passed as one argument
+./papagaio -e '$pattern{NAME}{Alice} Hello $NAME!'
+
+# Read source from standard input
+./papagaio - < template.pap
+
 # Pass arguments to the script
 ./papagaio build.pap --release v1.0.0
 ```
+
+The native CLI registers `$include{path}` and `$import{path}`. `$include` reads a file. `$import` loads a native library and invokes its `papagaio_plugin_init(Papagaio *)` entry point. Both are host commands, not core directives.
 
 ### Accessing CLI Arguments Inside Papagaio
 When you pass arguments to the CLI, they become available globally within the engine through the `$args` built-in variable list.
@@ -164,13 +199,10 @@ Running `./papagaio build.pap release v1.0.0` will output:
   Version:    v1.0.0
 ```
 
-### Real-time REPL
-If you run `./papagaio` without any files or arguments (and without piping stdin), it drops into a lightweight interactive REPL (Read-Eval-Print Loop) for testing expressions.
-
 ---
 
 ## System Integration Details
 
-- **Memory Safety:** Every text processing operation returns a newly allocated string (`char*`). It is the caller's absolute responsibility to `free()` it.
+- **Memory Safety:** Successful text processing returns a newly allocated string (`char *`) that the caller must `free()`. Strict-mode errors return `NULL`; inspect `papagaio_last_error(ctx)` for details.
 - **Thread Safety:** The engine `Papagaio *ctx` is deeply stateful. You should **not** share a single context across multiple threads concurrently. Create a separate context per thread.
 - **Transpilation Security:** The engine prevents infinite macro expansion through deterministic passes. You can use `$normalize` if you explicitly require continuous recursive expansion.
