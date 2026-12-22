@@ -39,6 +39,7 @@ void       papagaio_get_args(Papagaio *ctx, int *argc, char ***argv);
 typedef char *(*PapCommandHandler)(Papagaio *ctx, const char *name, int argc, const char **argv, const size_t *argl, void *userdata);
 typedef char *(*PapModifierHandler)(const char *match, const char *modifier, size_t match_len, size_t mod_len, void *userdata);
 typedef void (*PapFinalizer)(void *userdata);
+typedef int (*PapagaioPluginInit)(Papagaio *ctx);
 
 int   papagaio_has_command(Papagaio *ctx, const char *name);
 int   papagaio_register_command(Papagaio *ctx, const char *name, PapCommandHandler handler, void *ud);

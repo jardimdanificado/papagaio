@@ -49,6 +49,10 @@ char *res2 = papagaio_process_ex("Hello ?USER!", "?", "[", "]", "?USER", "Bob", 
 
 You can register custom text-processing commands (e.g. `$mycmd{...}`) and modifiers (e.g. `$VAR$mymod{...}`).
 
+The core does not load files or libraries. The native CLI registers `$include{path}` and `$import{path}` as host commands. Embedded hosts can register their own implementations or omit these commands.
+
+The CLI's `$import{path}` loads a native library and calls its `papagaio_plugin_init(Papagaio *)` entry point. The CLI keeps successful libraries loaded until the Papagaio context closes. Native plugins run with host process privileges.
+
 #### Commands
 
 ```c

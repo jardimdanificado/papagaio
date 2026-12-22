@@ -137,7 +137,8 @@ $pattern {$n$aliases{$x$int}{abc}} {VALUE: $n}
 - **`$document`**: Injects the current state of the document (alias for `$document$current`).
 - **`$document$original`**: Injects the initial, unprocessed input text. Useful for referencing the source even after multiple transformations.
 - **`$document$current`**: Injects the current state of the document during the pre-processing pass.
-- **$include{path}**: Injects the content of a file from the file system. Path is relative to the working directory.
+- **`$include{path}` (CLI host command)**: Injects file content. The CLI registers this command; embedded hosts can register their own implementation.
+- **`$import{path}` (CLI host command)**: Loads a native library exporting `papagaio_plugin_init(Papagaio *)`. The plugin can register commands and modifiers; the CLI keeps it loaded until context shutdown. Embedded hosts own their loader and lifetime policy.
 - **`$NAME$from{value}`**: Dynamically assigns a processed `value` to `$NAME`. The assignment itself is suppressed from the output, and the variable becomes available for exact-match replacement in the remaining document.
 
   ```text

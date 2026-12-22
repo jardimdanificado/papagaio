@@ -41,6 +41,7 @@ else ifeq ($(UNAME_S),Darwin)
   LDFLAGS =
 else
   LDFLAGS =
+  LDFLAGS += -ldl -rdynamic
 endif
 LDFLAGS += -lm
 

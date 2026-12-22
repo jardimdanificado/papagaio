@@ -8,6 +8,11 @@ int main(void)
     char *o;
     Papagaio *ctx = papagaio_open();
     if (!ctx) { fprintf(stderr, "Failed to open papagaio\n"); return 1; }
+    if (papagaio_has_command(ctx, "include")) {
+        fprintf(stderr, "Core must not register host include command\n");
+        papagaio_close(ctx);
+        return 1;
+    }
 
     printf("=== Starting Papagaio C Tests ===\n");
 

@@ -103,8 +103,6 @@ typedef struct {
 } RegisteredModifier;
 
 /* Forward declarations */
-static char *include_handler(Papagaio *ctx, const char *name, int argc, const char **argv, const size_t *argl, void *ud);
-
 typedef struct Scope {
     PatternPair *rules;
     int rule_count, rule_cap;
@@ -1869,7 +1867,7 @@ static char *pap_process_impl(const char *input,
  * Plugin Implementation Helpers
  * ====================================================================== */
 
-static LouroVariable papagaio_louro_lookup(void *context, const char *name, int len) { printf("LOOKUP: %.*s\n", len, name);
+static LouroVariable papagaio_louro_lookup(void *context, const char *name, int len) {
     Papagaio *ctx = (Papagaio*)context;
     for (int i = 0; i < ctx->math_count; ++i) {
         if (strlen(ctx->math_funcs[i].name) == (size_t)len && strncmp(ctx->math_funcs[i].name, name, len) == 0) {
@@ -2130,7 +2128,6 @@ Papagaio *papagaio_open(void)
     ctx->strict_depth = 0;
     ctx->error_msg = NULL;
     ctx->original_doc = NULL; ctx->original_len = 0;
-    papagaio_register_command(ctx, "include", include_handler, NULL);
     return ctx;
 }
 
@@ -2249,34 +2246,6 @@ char *papagaio_process_pairs(Papagaio *ctx, const char *input,
     memcpy(result, out.data, out.len + 1);
     sb_free(&out); return result;
 }
-
-static char *include_handler(Papagaio *ctx, const char *name, int argc, const char **argv, const size_t *argl, void *ud) {
-    (void)ctx; (void)name; (void)ud; (void)argl;
-    if (argc < 1) return strdup("");
-    
-    char trim_path[256]; size_t pl = strlen(argv[0]);
-    size_t start = 0; while(start < pl && isspace((unsigned char)argv[0][start])) start++;
-    size_t end = pl; while(end > start && isspace((unsigned char)argv[0][end-1])) end--;
-    size_t len = end - start; if (len >= 255) len = 255;
-    memcpy(trim_path, argv[0] + start, len); trim_path[len] = '\0';
-    
-    FILE *f = fopen(trim_path, "rb");
-    if (!f) return strdup("");
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    char *buf = malloc(sz + 1);
-    if (buf) {
-        size_t rb = fread(buf, 1, sz, f);
-        buf[rb] = '\0';
-    } else {
-        buf = strdup("");
-    }
-    fclose(f);
-    return buf;
-}
-
-
 
 static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
 {

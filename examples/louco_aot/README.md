@@ -15,4 +15,4 @@ Compile the handlers into an object file:
 gcc -c -fPIC -I../../src -DENV_HEADER='"my_env.h"' aot_plugin.c -o aot_plugin.o
 ```
 
-Link the object into a host program and register its handlers with `papagaio_register_command()`. Papagaio no longer loads shared libraries from templates.
+Link the object into a host program and register its handlers with `papagaio_register_command()`. The host may also package it as a native plugin and expose the `papagaio_plugin_init(Papagaio *)` entry point for CLI `$import{path}`.

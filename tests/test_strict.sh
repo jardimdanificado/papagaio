@@ -54,6 +54,10 @@ check "nested strict: stdout" "$(yesno test "$OUT" = "46")"
 run_case '$strict'
 check "bare strict: literal" "$(yesno test "$OUT" = '$strict')"
 
+printf 'HOST_INCLUDE_OK' >"$WORK/include.txt"
+run_case "\$include{$WORK/include.txt}"
+check "host include command" "$(yesno test "$OUT" = 'HOST_INCLUDE_OK')"
+
 if [ "$failures" -ne 0 ]; then
     echo "$failures strict CLI test(s) failed" >&2
     exit 1
