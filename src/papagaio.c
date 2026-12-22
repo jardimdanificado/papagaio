@@ -79,7 +79,8 @@ typedef struct {
 } Match;
 
 typedef struct { Pattern pattern; const char *replacement; } Rule;
-typedef struct { char *m; char *r; } PatternPair;
+typedef enum { SCOPE_AUTO, SCOPE_LOCAL, SCOPE_GLOBAL } ScopeMode;
+typedef struct { char *m; char *r; ScopeMode scope_mode; } PatternPair;
 
 /* =========================================================================
  * Command Registration
@@ -412,11 +413,27 @@ static char *extract_nested(const char *src, const Symbols *sym,
     size_t len = strlen(src), i = 0;
 
     while (i < len) {
-        if (sl > 0 && i + sl + pl <= len &&
-            memcmp(src + i,      sym->sigil,   sl) == 0 &&
-            memcmp(src + i + sl, sym->pattern, pl) == 0) {
+        size_t pattern_at = i;
+        ScopeMode mode = SCOPE_AUTO;
+        if (sl > 0 && i + sl < len && memcmp(src + i, sym->sigil, sl) == 0) {
+            size_t qend = i + sl;
+            while (qend < len && (isalnum((unsigned char)src[qend]) || src[qend] == '_')) qend++;
+            size_t qlen = qend - (i + sl);
+            if ((qlen == 6 && memcmp(src + i + sl, "global", 6) == 0) ||
+                (qlen == 5 && memcmp(src + i + sl, "local", 5) == 0)) {
+                if (qend + sl + pl <= len && memcmp(src + qend, sym->sigil, sl) == 0 &&
+                    memcmp(src + qend + sl, sym->pattern, pl) == 0) {
+                    mode = qlen == 6 ? SCOPE_GLOBAL : SCOPE_LOCAL;
+                    pattern_at = qend;
+                }
+            }
+        }
 
-            size_t j = i + sl + pl;
+        if (sl > 0 && pattern_at + sl + pl <= len &&
+            memcmp(src + pattern_at,      sym->sigil,   sl) == 0 &&
+            memcmp(src + pattern_at + sl, sym->pattern, pl) == 0) {
+
+            size_t j = pattern_at + sl + pl;
             while (j < len && isspace((unsigned char)src[j])) j++;
 
             if (j < len && sv_pfx(src + j, o)) {
@@ -440,6 +457,7 @@ static char *extract_nested(const char *src, const Symbols *sym,
                         if (pairs[pc].m && pairs[pc].r) {
                             memcpy(pairs[pc].m, mt.ptr, mt.len); pairs[pc].m[mt.len] = '\0';
                             memcpy(pairs[pc].r, rt.ptr, rt.len); pairs[pc].r[rt.len] = '\0';
+                            pairs[pc].scope_mode = mode;
                             pc++;
                         } else { free(pairs[pc].m); free(pairs[pc].r); }
                     }
@@ -1320,6 +1338,48 @@ static char *pap_var_lookup(Papagaio *ctx, const Symbols *sym,
     return result;
 }
 
+static char *pap_var_pattern(const Symbols *sym, const char *name, size_t nlen) {
+    size_t sl = strlen(sym->sigil), ol = strlen(sym->open), cl = strlen(sym->close);
+    size_t len = sl * 3 + nlen * 2 + 7 + ol + cl;
+    char *pattern = malloc(len + 1);
+    if (!pattern) return NULL;
+    char *p = pattern;
+    memcpy(p, sym->sigil, sl); p += sl;
+    memcpy(p, sym->sigil, sl); p += sl;
+    memcpy(p, name, nlen); p += nlen;
+    memcpy(p, sym->sigil, sl); p += sl;
+    memcpy(p, "aliases", 7); p += 7;
+    memcpy(p, sym->open, ol); p += ol;
+    memcpy(p, name, nlen); p += nlen;
+    memcpy(p, sym->close, cl); p += cl;
+    *p = '\0';
+    return pattern;
+}
+
+static Scope *scope_find_rule(Scope *scope, const char *pattern) {
+    if (!scope || !pattern) return NULL;
+    for (int i = 0; i < scope->rule_count; i++)
+        if (scope->rules[i].m && strcmp(scope->rules[i].m, pattern) == 0) return scope;
+    return NULL;
+}
+
+static Scope *pap_var_assignment_scope(Papagaio *ctx, const Symbols *sym,
+                                       const char *name, size_t nlen,
+                                       ScopeMode mode) {
+    if (mode == SCOPE_GLOBAL) return ctx->global_scope;
+    if (mode == SCOPE_LOCAL) return ctx->current_scope;
+    char *pattern = pap_var_pattern(sym, name, nlen);
+    if (!pattern) return ctx->current_scope;
+    Scope *target = NULL;
+    for (Scope *scope = ctx->current_scope; scope && scope != ctx->global_scope; scope = scope->parent) {
+        target = scope_find_rule(scope, pattern);
+        if (target) break;
+    }
+    if (!target) target = scope_find_rule(ctx->global_scope, pattern);
+    free(pattern);
+    return target ? target : ctx->current_scope;
+}
+
 
 static void push_scope(Papagaio *ctx) {
     Scope *s = (Scope *)malloc(sizeof(Scope));
@@ -1390,7 +1450,14 @@ static void pap_var_set_scope(Papagaio *ctx, const Symbols *sym, Scope *scope,
     }
     scope->rules[scope->rule_count].m = pat_str;
     scope->rules[scope->rule_count].r = strdup(new_value);
+    scope->rules[scope->rule_count].scope_mode = SCOPE_AUTO;
     scope->rule_count++;
+}
+
+static void pap_var_assign(Papagaio *ctx, const Symbols *sym, const char *name,
+                           size_t nlen, const char *new_value, ScopeMode mode) {
+    Scope *scope = pap_var_assignment_scope(ctx, sym, name, nlen, mode);
+    pap_var_set_scope(ctx, sym, scope, name, nlen, new_value);
 }
 
 /* Create or update a $NAME variable, searching ctx->current_scope upward.
@@ -2251,6 +2318,7 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
 {
     StrBuf out; sb_init(&out);
     size_t i = 0, len = strlen(src);
+    ScopeMode pending_scope = SCOPE_AUTO;
 
     while (i < len) {
         if (src[i] == '$') { /* FIXED SIGIL for preprocessor */
@@ -2258,6 +2326,35 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
             size_t ks = j;
             while (j < len && (isalnum((unsigned char)src[j]) || src[j] == '_')) j++;
             size_t klen = j - ks;
+
+            if ((klen == 6 && memcmp(src + ks, "global", 6) == 0) ||
+                (klen == 5 && memcmp(src + ks, "local", 5) == 0)) {
+                size_t next = j;
+                if (next < len && str_pfx(src + next, sym->sigil)) {
+                    size_t name_start = next + strlen(sym->sigil);
+                    size_t name_end = name_start;
+                    while (name_end < len && (isalnum((unsigned char)src[name_end]) || src[name_end] == '_')) name_end++;
+                    if (name_end > name_start && name_end + strlen(sym->sigil) < len &&
+                        str_pfx(src + name_end, sym->sigil)) {
+                        size_t op_start = name_end + strlen(sym->sigil);
+                        if (op_start + 4 <= len && memcmp(src + op_start, "from", 4) == 0) {
+                            size_t block_start = op_start + 4;
+                            while (block_start < len && isspace((unsigned char)src[block_start])) block_start++;
+                            if (block_start < len && str_pfx(src + block_start, sym->open)) {
+                                pending_scope = klen == 6 ? SCOPE_GLOBAL : SCOPE_LOCAL;
+                                i = j;
+                                continue;
+                            }
+                        }
+                    }
+                    size_t pattern_start = next + strlen(sym->sigil);
+                    if (pattern_start + 7 <= len && memcmp(src + pattern_start, "pattern", 7) == 0) {
+                        sb_append_n(&out, src + i, j - i);
+                        i = j;
+                        continue;
+                    }
+                }
+            }
 
             if (klen == 7 && memcmp(src + ks, "pattern", 7) == 0) {
                 /* Preprocess match block, skip/copy raw replacement block */
@@ -2617,13 +2714,15 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                             StrView val_blk;
                             j_next = (size_t)extract_block(src, (int)j_next, so, sc, &val_blk);
                             char *processed_val = papagaio_process_text(ctx, val_blk.ptr, val_blk.len);
+                            ScopeMode assign_scope = pending_scope;
+                            pending_scope = SCOPE_AUTO;
                             if (processed_val) {
                                 char var_name[256];
                                 size_t len_to_copy = name_len < 255 ? name_len : 255;
                                 strncpy(var_name, src + ks_name, len_to_copy);
                                 var_name[len_to_copy] = '\0';
                                 
-                                pap_var_set_scope(ctx, sym, ctx->current_scope, var_name, len_to_copy, processed_val);
+                                pap_var_assign(ctx, sym, var_name, len_to_copy, processed_val, assign_scope);
                                 free(processed_val);
                             }
                             i = j_next; continue;
@@ -2631,35 +2730,6 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                     }
                 }
 
-                /* Check for $global{NAME}{VALUE} assignment syntax */
-                if (klen == 6 && memcmp(src + ks, "global", 6) == 0) {
-                    StrView so_g = { sym->open,  strlen(sym->open)  };
-                    StrView sc_g = { sym->close, strlen(sym->close) };
-                    size_t gj = j;
-                    while (gj < len && isspace((unsigned char)src[gj])) gj++;
-                    if (gj < len && str_pfx(src + gj, sym->open)) {
-                        StrView name_blk;
-                        size_t gnext = (size_t)extract_block(src, (int)gj, so_g, sc_g, &name_blk);
-                        size_t gj2 = gnext;
-                        while (gj2 < len && isspace((unsigned char)src[gj2])) gj2++;
-                        if (gj2 < len && str_pfx(src + gj2, sym->open)) {
-                            StrView val_blk;
-                            gnext = (size_t)extract_block(src, (int)gj2, so_g, sc_g, &val_blk);
-                            StrView nm = trim_sv(name_blk);
-                            char var_name[256];
-                            size_t len_to_copy = nm.len < 255 ? nm.len : 255;
-                            memcpy(var_name, nm.ptr, len_to_copy);
-                            var_name[len_to_copy] = '\0';
-
-                            char *processed_val = papagaio_process_text(ctx, val_blk.ptr, val_blk.len);
-                            if (processed_val) {
-                                pap_var_set_scope(ctx, sym, ctx->global_scope, var_name, len_to_copy, processed_val);
-                                free(processed_val);
-                            }
-                            i = gnext; continue;
-                        }
-                    }
-                }
 
                 /* Check for $NAME$list{sep}$OP{...} list operations */
                 if (j < len && src[j] == '$') {
@@ -3533,16 +3603,41 @@ char *papagaio_process_text(Papagaio *ctx, const char *input, size_t len)
         return NULL;
     }
 
-    if (new_pc > 0) {
-        if (ctx->current_scope->rule_count + new_pc > ctx->current_scope->rule_cap) {
-            ctx->current_scope->rule_cap = ctx->current_scope->rule_cap ? (ctx->current_scope->rule_cap + new_pc) * 2 : (new_pc + 8);
-            ctx->current_scope->rules = (PatternPair *)realloc(ctx->current_scope->rules, sizeof(PatternPair) * ctx->current_scope->rule_cap);
+    for (int i = 0; i < new_pc; i++) {
+        PatternPair pair = new_pairs[i];
+        Scope *target = ctx->current_scope;
+        if (pair.scope_mode == SCOPE_GLOBAL) {
+            target = ctx->global_scope;
+        } else if (pair.scope_mode == SCOPE_AUTO) {
+            Scope *local_target = NULL;
+            for (Scope *scope = ctx->current_scope; scope && scope != ctx->global_scope; scope = scope->parent) {
+                local_target = scope_find_rule(scope, pair.m);
+                if (local_target) break;
+            }
+            if (local_target) target = local_target;
+            else if (scope_find_rule(ctx->global_scope, pair.m)) target = ctx->global_scope;
         }
-        for (int i = 0; i < new_pc; i++) {
-            ctx->current_scope->rules[ctx->current_scope->rule_count++] = new_pairs[i];
+
+        int existing = -1;
+        for (int ri = 0; ri < target->rule_count; ri++) {
+            if (target->rules[ri].m && strcmp(target->rules[ri].m, pair.m) == 0) {
+                existing = ri;
+                break;
+            }
         }
-        free(new_pairs); /* Don't use free_pairs as we moved the strings */
+        if (existing >= 0) {
+            free(target->rules[existing].r);
+            target->rules[existing].r = pair.r;
+            free(pair.m);
+        } else {
+            if (target->rule_count >= target->rule_cap) {
+                target->rule_cap = target->rule_cap ? target->rule_cap * 2 : 8;
+                target->rules = (PatternPair *)realloc(target->rules, sizeof(PatternPair) * target->rule_cap);
+            }
+            target->rules[target->rule_count++] = pair;
+        }
     }
+    free(new_pairs);
     
     char *cur = text_no_patterns;
     // Collect all scopes from global to current
@@ -3565,20 +3660,18 @@ char *papagaio_process_text(Papagaio *ctx, const char *input, size_t len)
             /* If patterns are disabled, we ONLY allow aliases/variable rules */
             if (ctx->disable_patterns && !is_aliases_rule) continue;
 
-            /* Lexical shadowing: a variable defined in a closer scope wins. */
-            if (is_aliases_rule) {
-                int shadowed = 0;
-                for (int sj = si + 1; sj < scope_count && !shadowed; sj++) {
-                    for (int rj = 0; rj < scopes[sj]->rule_count; rj++) {
-                        if (scopes[sj]->rules[rj].m &&
-                            strcmp(scopes[sj]->rules[rj].m, s->rules[i].m) == 0) {
-                            shadowed = 1;
-                            break;
-                        }
+            /* Lexical shadowing: a closer definition of the same rule wins. */
+            int shadowed = 0;
+            for (int sj = si + 1; sj < scope_count && !shadowed; sj++) {
+                for (int rj = 0; rj < scopes[sj]->rule_count; rj++) {
+                    if (scopes[sj]->rules[rj].m &&
+                        strcmp(scopes[sj]->rules[rj].m, s->rules[i].m) == 0) {
+                        shadowed = 1;
+                        break;
                     }
                 }
-                if (shadowed) continue;
             }
+            if (shadowed) continue;
 
             StrBuf out; sb_init(&out);
             size_t clen = strlen(cur), pos = 0;

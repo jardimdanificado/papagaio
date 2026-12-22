@@ -291,9 +291,10 @@ The **`$from`** operator allows you to capture processed content and assign it t
 
 Every block operator or preprocessing field evaluated dynamically (such as inside `$from`, `$then`, `$else`, `$while`, `$repeat`, and `$until`) is executed in its own **local nested scope**.
 
-- **Sandboxing**: Any variable declared inside a local scope is destroyed and freed when the block finishes evaluating.
-- **Local by Default**: `$from` writes only the current scope. It updates the name there if present, otherwise it creates it there. A same-named variable in a parent scope is shadowed, never updated from a nested block.
-- **Global Assignment**: `$global{NAME}{VALUE}` writes the root scope from anywhere, including inside `$from` blocks and nested scopes. `VALUE` is processed in the current scope before assignment.
+- **Sandboxing**: Local variables and patterns are destroyed when their nested block finishes.
+- **Automatic Assignment**: Unqualified `$NAME$from{VALUE}` updates the nearest local definition first, then a global definition. If neither exists, it creates a local definition.
+- **Explicit Scope**: Prefix assignments or pattern declarations with `$local` or `$global`, such as `$global$NAME$from{VALUE}` and `$global$pattern{MATCH}{REPLACEMENT}`.
+- **Scope Lifetime**: Local definitions disappear when their block ends. Global definitions survive nested scopes but reset at the next top-level `papagaio_process_text()` call.
 - **Recursive Nesting**: Local scopes can be nested arbitrarily. Each child scope can read variables from parent scopes, but parent or sibling scopes do not see variables declared exclusively in child scopes.
 
 ### Examples
@@ -311,7 +312,7 @@ Count: $B
 You can define internal variables while defining a larger block:
 ```text
 $GREET$from{
-  $USER$from{Alice}
+  $local$USER$from{Alice}
   Hello, $USER!
 }
 $GREET
@@ -326,6 +327,12 @@ $pattern{$KEY}{BAR}
 Result: FOO
 ```
 *Output: `Result: BAR`*
+
+Patterns can also be explicitly global or local inside nested blocks:
+```text
+$A$from{$global$pattern{cat}{dog}} cat
+```
+*Output: `dog`* — global patterns survive the nested block and remain active for the rest of the current top-level processing call.
 
 ---
 

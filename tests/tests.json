@@ -219,7 +219,7 @@
     {
       "id": 37,
       "name": "$repeat side-effect emission",
-      "code": "$A$from{}$repeat{3}{$global{A}{$A.}}$A",
+      "code": "$A$from{}$repeat{3}{$global$A$from{$A.}}$A",
       "expected": "..."
     },
     {
@@ -867,7 +867,7 @@
     {
       "id": 146,
       "name": "Nested local scope shadowing / upward update",
-      "code": "$X$from{1} $A$from{$X$from{2}$X} $X $A",
+      "code": "$X$from{1} $A$from{$local$X$from{2}$X} $X $A",
       "expected": "  1 2"
     },
     {
@@ -891,7 +891,7 @@
     {
       "id": 150,
       "name": "Multi-level nested scopes recursion",
-      "code": "$X$from{global} $A$from{$X$from{outer} $B$from{$X$from{inner} $X} $X $B} $X $A",
+      "code": "$X$from{global} $A$from{$local$X$from{outer} $B$from{$local$X$from{inner} $X} $X $B} $X $A",
       "expected": "  global   outer  inner"
     },
     {
@@ -1005,7 +1005,7 @@
     {
       "id": 169,
       "name": "Lazy evaluation of flow control ($repeat) inside pattern replacement",
-      "code": "$x$from{}$pattern{REP{$n}}{$once{$global{x}{}$repeat{$n}{$global{x}{$x*}}$x}} REP{4}",
+      "code": "$x$from{}$pattern{REP{$n}}{$once{$global$x$from{}$repeat{$n}{$global$x$from{$x*}}$x}} REP{4}",
       "expected": " ****"
     },
     {

@@ -28,53 +28,63 @@ int main(void)
 
     char *o;
 
-    /* $from is local by default: the inner X shadows the outer one. */
-    o = run(ctx, "$X$from{1} $A$from{$X$from{2}$X} $X $A");
-    check("$from shadows parent scope", equals(o, "  1 2"));
+    /* Explicit local assignment shadows a global variable inside a block. */
+    o = run(ctx, "$X$from{1} $A$from{$local$X$from{2}$X} $X $A");
+    check("$local shadows global variable", equals(o, "  1 2"));
     free(o);
 
     /* Local variables are destroyed when the block finishes. */
-    o = run(ctx, "$X$from{outer} $A$from{$X$from{local}$X} $A $X");
+    o = run(ctx, "$X$from{outer} $A$from{$local$X$from{local}$X} $A $X");
     check("local dies at block end", equals(o, "  local outer"));
     free(o);
 
-    /* $global{NAME}{VALUE} creates a variable in the root scope. */
-    o = run(ctx, "$global{X}{v} $X");
-    check("$global creates global", equals(o, " v"));
+    /* Explicit global assignment creates a root variable from a nested scope. */
+    o = run(ctx, "$A$from{$global$X$from{v}} $X");
+    check("$global creates global variable", equals(o, " v"));
     free(o);
 
-    /* $global updates the root even when a local shadow exists. */
-    o = run(ctx, "$X$from{root} $A$from{$X$from{local}$global{X}{new}$X} $A $X");
+    /* Explicit global assignment bypasses a local shadow. */
+    o = run(ctx, "$X$from{root} $A$from{$local$X$from{local}$global$X$from{new}$X} $A $X");
     check("$global updates root past local shadow", equals(o, "  local new"));
     free(o);
 
-    /* From a deeper scope, $global reaches the root, not the intermediate one. */
-    o = run(ctx, "$A$from{$X$from{mid}$B$from{$global{X}{root}} $X} $A $X");
+    /* From a deeper scope, $global reaches the root. */
+    o = run(ctx, "$A$from{$local$X$from{mid}$B$from{$global$X$from{root}} $X} $A $X");
     check("nested $global reaches root", equals(o, "  mid root"));
     free(o);
 
-    /* VALUE is processed in the current scope and sees local variables. */
-    o = run(ctx, "$A$from{$X$from{local}$global{Y}{$X}} $Y");
+    /* A global assignment value can read local variables. */
+    o = run(ctx, "$A$from{$local$X$from{local}$global$Y$from{$X}} $Y");
     check("$global VALUE sees locals", equals(o, " local"));
     free(o);
 
-    /* Whitespace between $global and its blocks is flexible. */
-    o = run(ctx, "$global {X} {v} $X");
-    check("$global allows whitespace", equals(o, " v"));
+    /* Unqualified assignment updates an existing global when no local exists. */
+    o = run(ctx, "$X$from{old} $A$from{$X$from{new}} $X");
+    check("automatic assignment updates existing global", equals(o, "  new"));
     free(o);
 
-    /* One block and bare $global stay literal. */
-    o = run(ctx, "$global{X}");
-    check("one-block $global stays literal", equals(o, "$global{X}"));
+    /* Unqualified assignment prefers local when both scopes contain the name. */
+    o = run(ctx, "$X$from{root} $A$from{$local$X$from{local}$X$from{changed}$X} $A $X");
+    check("automatic assignment prefers local", equals(o, "  changed root"));
     free(o);
 
-    o = run(ctx, "$global");
-    check("bare $global stays literal", equals(o, "$global"));
+    /* Global pattern declarations survive their nested scope. */
+    o = run(ctx, "$A$from{$global$pattern{cat}{dog}} cat");
+    check("$global pattern survives nested scope", equals(o, " dog"));
     free(o);
 
-    /* $global$from{...} still assigns a variable named global. */
-    o = run(ctx, "$global$from{g} $global");
-    check("$global$from is variable global", equals(o, " g"));
+    o = run(ctx, "$global{X}{v} $X");
+    check("old block-style global syntax is literal", equals(o, "$global{X}{v} $X"));
+    free(o);
+
+    /* Unqualified pattern updates global when it is the only existing rule. */
+    o = run(ctx, "$A$from{$global$pattern{cat}{dog}} $B$from{$pattern{cat}{bird}} cat");
+    check("automatic pattern assignment updates existing global", equals(o, "  bird"));
+    free(o);
+
+    /* Local pattern wins when both local and global versions exist. */
+    o = run(ctx, "$A$from{$global$pattern{cat}{global}} $B$from{$local$pattern{cat}{local}$pattern{cat}{near} cat} $B cat");
+    check("automatic pattern assignment prefers local", equals(o, "   near global"));
     free(o);
 
     /* Top-level $from still writes the root scope. */
