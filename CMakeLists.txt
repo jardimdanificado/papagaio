@@ -20,14 +20,10 @@ add_library(libpapagaio STATIC
   src/papagaio.c
 )
 
-if(NOT MSVC)
-  target_link_libraries(libpapagaio PRIVATE m)
-endif()
-
 # Main executable
 add_executable(papagaio src/main.c)
 if (NOT MSVC)
-  target_link_libraries(papagaio libpapagaio m ${CMAKE_DL_LIBS})
+  target_link_libraries(papagaio libpapagaio ${CMAKE_DL_LIBS})
   if(UNIX AND NOT APPLE)
     target_link_options(papagaio PRIVATE -rdynamic)
   endif()
@@ -39,4 +35,3 @@ endif()
 install(TARGETS papagaio DESTINATION bin)
 install(FILES src/papagaio.h DESTINATION include)
 install(TARGETS libpapagaio DESTINATION lib)
-

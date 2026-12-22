@@ -32,24 +32,23 @@ run_case() {
     ERR=$(cat "$WORK/err")
 }
 
-run_case '$strict{$math{1 + }}'
-check "strict bad math: nonzero exit" "$(yesno test "$STATUS" -ne 0)"
-check "strict bad math: no stdout" "$(yesno test -z "$OUT")"
-check "strict bad math: stderr prefix" "$(yesno sh -c 'printf %s "$1" | grep -q "^Error: "' sh "$ERR")"
-check "strict bad math: stderr names expression" "$(yesno sh -c 'printf %s "$1" | grep -q "1 +"' sh "$ERR")"
+run_case '$strict{$L$list{,}$fold{seed}}'
+check "strict malformed fold: nonzero exit" "$(yesno test "$STATUS" -ne 0)"
+check "strict malformed fold: no stdout" "$(yesno test -z "$OUT")"
+check "strict malformed fold: stderr names operation" "$(yesno sh -c 'printf %s "$1" | grep -q "^Error: .*fold"' sh "$ERR")"
 
-run_case 'X$math{5 + *}Y'
-check "legacy bad math: exit 0" "$(yesno test "$STATUS" -eq 0)"
-check "legacy bad math: stdout" "$(yesno test "$OUT" = "XY")"
-check "legacy bad math: no stderr" "$(yesno test -z "$ERR")"
+run_case 'X$L$list{,}$fold{seed}Y'
+check "permissive fold: exit 0" "$(yesno test "$STATUS" -eq 0)"
+check "permissive fold: stdout" "$(yesno test "$OUT" = "XY")"
+check "permissive fold: no stderr" "$(yesno test -z "$ERR")"
 
-run_case '$strict{$math{2 + 2}}'
-check "strict valid math: exit 0" "$(yesno test "$STATUS" -eq 0)"
-check "strict valid math: stdout" "$(yesno test "$OUT" = "4")"
-check "strict valid math: no stderr" "$(yesno test -z "$ERR")"
+run_case '$strict{$A$from{x,x}$B$from{x,x,x}$A$list{,}$fold{}{$acc$list{,}$append{$B}}}'
+check "strict unary product: exit 0" "$(yesno test "$STATUS" -eq 0)"
+check "strict unary product: stdout" "$(yesno test "$OUT" = "x,x,x,x,x,x")"
+check "strict unary product: no stderr" "$(yesno test -z "$ERR")"
 
-run_case '$strict{$strict{$math{2 + 2}}$math{3 + 3}}'
-check "nested strict: stdout" "$(yesno test "$OUT" = "46")"
+run_case '$L$from{a,b}$strict{$strict{$L$list{,}$head}$L$list{,}$tail}'
+check "nested strict: stdout" "$(yesno test "$OUT" = "ab")"
 
 run_case '$strict'
 check "bare strict: literal" "$(yesno test "$OUT" = '$strict')"

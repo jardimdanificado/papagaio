@@ -8,9 +8,6 @@
 #include <string.h>
 #include <stdint.h>
 #include <limits.h>
-#include "louro/louro.h"
-#include "louro/libs/louro_std.h"
-#include "louro/libs/louro_math.h"
 
 typedef struct { const char *ptr; size_t len; } StrView;
 typedef struct { char *data; size_t len; size_t cap; } StrBuf;
@@ -80,7 +77,7 @@ typedef struct {
 
 typedef struct { Pattern pattern; const char *replacement; } Rule;
 typedef enum { SCOPE_AUTO, SCOPE_LOCAL, SCOPE_GLOBAL } ScopeMode;
-typedef struct { char *m; char *r; ScopeMode scope_mode; } PatternPair;
+typedef struct { char *m; char *r; ScopeMode scope_mode; bool is_variable; } PatternPair;
 
 /* =========================================================================
  * Command Registration
@@ -120,9 +117,6 @@ struct Papagaio {
     RegisteredFinalizer *finalizers;
     int                  fin_count, fin_cap;
 
-    LouroVariable       *math_funcs;
-    int                  math_count, math_cap;
-
     /* host arguments */
     int    argc;
     char **argv;
@@ -136,6 +130,7 @@ struct Papagaio {
     int          depth;
     int          disable_sandbox;
     int          disable_patterns;
+    int          list_depth;
     int          normalize_mode;
     int          strict_depth;
     char        *error_msg;
@@ -458,6 +453,7 @@ static char *extract_nested(const char *src, const Symbols *sym,
                             memcpy(pairs[pc].m, mt.ptr, mt.len); pairs[pc].m[mt.len] = '\0';
                             memcpy(pairs[pc].r, rt.ptr, rt.len); pairs[pc].r[rt.len] = '\0';
                             pairs[pc].scope_mode = mode;
+                            pairs[pc].is_variable = false;
                             pc++;
                         } else { free(pairs[pc].m); free(pairs[pc].r); }
                     }
@@ -1451,6 +1447,7 @@ static void pap_var_set_scope(Papagaio *ctx, const Symbols *sym, Scope *scope,
     scope->rules[scope->rule_count].m = pat_str;
     scope->rules[scope->rule_count].r = strdup(new_value);
     scope->rules[scope->rule_count].scope_mode = SCOPE_AUTO;
+    scope->rules[scope->rule_count].is_variable = true;
     scope->rule_count++;
 }
 
@@ -1506,6 +1503,21 @@ Scope *found_scope = NULL;
     }
 }
 
+/* A quoted field can contain the separator. Double the quote to escape it.
+   Only a complete quoted field is special; otherwise read ordinary text. */
+static const char *pap_list_quoted_end(const char *s, const char *sep, size_t seplen)
+{
+    char quote = sep[0] == '"' ? '\'' : '"';
+    if (*s != quote) return NULL;
+    for (const char *p = s + 1; *p; p++) {
+        if (*p != quote) continue;
+        if (p[1] == quote) { p++; continue; }
+        if (!p[1] || strncmp(p + 1, sep, seplen) == 0) return p;
+        break;
+    }
+    return NULL;
+}
+
 /* Split str by sep (multi-char). Returns malloc'd array of strdup'd strings.
    Empty string or NULL str → returns NULL with *out_count = 0. */
 static char **pap_list_split(const char *str, const char *sep,
@@ -1525,49 +1537,72 @@ static char **pap_list_split(const char *str, const char *sep,
         *out_count = n;
         return arr;
     }
-    size_t len = strlen(str);
-    int count = 1;
-    for (size_t i = 0; i + seplen <= len; ) {
-        if (memcmp(str + i, sep, seplen) == 0) { count++; i += seplen; }
-        else i++;
-    }
-    char **arr = (char **)malloc(sizeof(char *) * count);
-    int idx = 0;
-    const char *start = str;
-    for (size_t i = 0; i <= len; ) {
-        int at_sep = (i + seplen <= len && memcmp(str + i, sep, seplen) == 0);
-        if (i == len || at_sep) {
-            size_t elen = (size_t)((str + i) - start);
-            arr[idx] = (char *)malloc(elen + 1);
-            memcpy(arr[idx], start, elen);
-            arr[idx][elen] = '\0';
-            idx++;
-            if (i == len) break;
-            i += seplen;
-            start = str + i;
-        } else i++;
+    int count = 0, cap = 8;
+    char **arr = malloc(sizeof(*arr) * cap);
+    for (;;) {
+        const char *end = pap_list_quoted_end(str, sep, seplen);
+        char *item;
+        if (end) {
+            item = malloc((size_t)(end - str));
+            char *dst = item;
+            for (const char *p = str + 1; p < end; p++) {
+                *dst++ = *p;
+                if (*p == *str) p++;
+            }
+            *dst = '\0';
+            end++;
+        } else {
+            end = strstr(str, sep);
+            if (!end) end = str + strlen(str);
+            size_t len = (size_t)(end - str);
+            item = malloc(len + 1);
+            memcpy(item, str, len);
+            item[len] = '\0';
+        }
+        if (count == cap) {
+            cap *= 2;
+            arr = realloc(arr, sizeof(*arr) * cap);
+        }
+        arr[count++] = item;
+        if (!*end) break;
+        str = end + seplen;
     }
     *out_count = count;
     return arr;
 }
 
-/* Join parts array with sep into a newly malloc'd string. */
-static char *pap_list_join(char **parts, int count,
-                            const char *sep, size_t seplen)
+/* List-valued results must round-trip. $join instead renders plain text.
+   With an empty separator the list is a stream of individual bytes. */
+static void pap_list_write(StrBuf *out, char **parts, int count,
+                           const char *sep, size_t seplen, int encode)
 {
-    if (!parts || count == 0) return strdup("");
-    size_t total = 0;
-    for (int i = 0; i < count; i++) total += strlen(parts[i]);
-    if (count > 1) total += seplen * (size_t)(count - 1);
-    char *result = (char *)malloc(total + 1);
-    char *p = result;
+    char quote = sep[0] == '"' ? '\'' : '"';
     for (int i = 0; i < count; i++) {
-        size_t l = strlen(parts[i]);
-        memcpy(p, parts[i], l); p += l;
-        if (i + 1 < count && seplen > 0) { memcpy(p, sep, seplen); p += seplen; }
+        if (i) sb_append_n(out, sep, seplen);
+        const char *item = parts[i];
+        size_t len = strlen(item);
+        int quoted = encode && seplen && (item[0] == quote ||
+                     (count == 1 && !len) || strstr(item, sep));
+        /* A separator may also start inside an item's suffix (e.g. ':' + '::'). */
+        if (encode && !quoted && i + 1 < count) {
+            for (size_t k = 1; k < seplen && k <= len; k++) {
+                if (!memcmp(item + len - k, sep, k) && !memcmp(sep, sep + k, seplen - k)) {
+                    quoted = 1;
+                    break;
+                }
+            }
+        }
+        if (!quoted) {
+            sb_append_n(out, item, len);
+            continue;
+        }
+        sb_append_char(out, quote);
+        for (; *item; item++) {
+            if (*item == quote) sb_append_char(out, quote);
+            sb_append_char(out, *item);
+        }
+        sb_append_char(out, quote);
     }
-    *p = '\0';
-    return result;
 }
 
 /* Free a split array. */
@@ -1589,20 +1624,47 @@ static int pap_list_normalize_idx(const char *idx_str, int count)
     return idx;
 }
 
+static char *pap_process_text_impl(Papagaio *ctx, const char *input, size_t len, Symbols sym);
+
 /* Helper: process a StrView as text and return malloc'd result (never NULL). */
-static char *pap_process_sv(Papagaio *ctx, StrView sv)
+static char *pap_process_sv(Papagaio *ctx, const Symbols *sym, StrView sv)
 {
     char *tmp = (char *)malloc(sv.len + 1);
     memcpy(tmp, sv.ptr, sv.len); tmp[sv.len] = '\0';
     ctx->disable_patterns++;
-    char *out = papagaio_process_text(ctx, tmp, sv.len);
+    char *out = pap_process_text_impl(ctx, tmp, sv.len, *sym);
     ctx->disable_patterns--;
     free(tmp);
     return out ? out : strdup("");
 }
 
-/* Central dispatcher for $VAR$list$OP{sep}{...} operations.
-   raw_blocks[0] = sep block, raw_blocks[1..] = extra argument blocks.
+/* Bind data as local variables, never splice it into the body as source.
+   Each iteration gets its own bindings even inside a shared priority scope. */
+static char *pap_list_eval(Papagaio *ctx, const Symbols *sym, StrView body,
+                           const char *item, const char *acc)
+{
+    push_scope(ctx);
+    pap_var_set_scope(ctx, sym, ctx->current_scope, "item", 4, item);
+    if (acc) pap_var_set_scope(ctx, sym, ctx->current_scope, "acc", 3, acc);
+    ctx->list_depth++;
+    char *result = pap_process_sv(ctx, sym, body);
+    ctx->list_depth--;
+    pop_scope(ctx);
+    return result;
+}
+
+static int pap_list_arity(Papagaio *ctx, const char *op, int argc, int min, int max)
+{
+    if (argc >= min && argc <= max) return 1;
+    if (ctx->strict_depth) {
+        pap_set_error(ctx, "$list: invalid argument count for $%s (got %d)", op, argc);
+        return 0;
+    }
+    return argc >= min; /* Ignore extra blocks outside strict mode. */
+}
+
+/* Central dispatcher for $VAR$list{sep}$OP{...} operations.
+   raw_blocks contains only the arguments after the operation name.
    Emitting ops write to sb_out (may be NULL for pure-mutating ops).
    Mutating ops update ctx->current_scope->rules via pap_var_update. */
 static void pap_list_op(Papagaio *ctx, const Symbols *sym,
@@ -1623,19 +1685,70 @@ static void pap_list_op(Papagaio *ctx, const Symbols *sym,
 
     int mutated = 0;
 
-#define OP_IS(s) (oplen == sizeof(s)-1 && memcmp(op, s, sizeof(s)-1) == 0)
+#define OP_IS(s, min, max) (oplen == sizeof(s)-1 && memcmp(op, s, sizeof(s)-1) == 0 && \
+                            pap_list_arity(ctx, s, block_count, min, max))
 
+    if (OP_IS("head", 0, 0)) {
+        if (count) sb_append_n(sb_out, parts[0], strlen(parts[0]));
+    }
+    else if (OP_IS("tail", 0, 0)) {
+        if (count > 1) pap_list_write(sb_out, parts + 1, count - 1, sep_str, seplen, 1);
+    }
+    else if (OP_IS("is_empty", 0, 0)) {
+        if (!count) sb_append_char(sb_out, '1');
+    }
+    else if (OP_IS("append", 1, 1)) {
+        char *other = pap_process_sv(ctx, sym, raw_blocks[0]);
+        int extra = 0;
+        char **more = pap_list_split(other, sep_str, seplen, &extra);
+        free(other);
+        if (extra) {
+            parts = realloc(parts, sizeof(*parts) * ((size_t)count + extra));
+            memcpy(parts + count, more, sizeof(*parts) * extra);
+            count += extra;
+            free(more);
+        }
+        pap_list_write(sb_out, parts, count, sep_str, seplen, 1);
+    }
+    else if (OP_IS("map", 1, 1) || OP_IS("filter", 1, 1)) {
+        int filter = oplen == sizeof("filter") - 1;
+        int kept = 0;
+        for (int i = 0; i < count; i++) {
+            if (ctx->error_msg) { free(parts[i]); continue; }
+            char *value = pap_list_eval(ctx, sym, raw_blocks[0], parts[i], NULL);
+            if (!filter) {
+                free(parts[i]);
+                parts[kept++] = value;
+            } else {
+                if (*value) parts[kept++] = parts[i];
+                else free(parts[i]);
+                free(value);
+            }
+        }
+        count = kept;
+        pap_list_write(sb_out, parts, count, sep_str, seplen, 1);
+    }
+    else if (OP_IS("fold", 2, 2)) {
+        char *acc = pap_process_sv(ctx, sym, raw_blocks[0]);
+        for (int i = 0; i < count && !ctx->error_msg; i++) {
+            char *next = pap_list_eval(ctx, sym, raw_blocks[1], parts[i], acc);
+            free(acc);
+            acc = next;
+        }
+        sb_append_n(sb_out, acc, strlen(acc));
+        free(acc);
+    }
     /* get: emit element at index */
-    if (OP_IS("get")) {
+    else if (OP_IS("get", 1, 1)) {
         if (block_count >= 1 && sb_out) {
-            char *idx_str = pap_process_sv(ctx, raw_blocks[0]);
+            char *idx_str = pap_process_sv(ctx, sym, raw_blocks[0]);
             int idx = pap_list_normalize_idx(idx_str, count);
             if (idx >= 0) sb_append_n(sb_out, parts[idx], strlen(parts[idx]));
             free(idx_str);
         }
     }
     /* count: emit number of elements */
-    else if (OP_IS("count")) {
+    else if (OP_IS("count", 0, 0)) {
         if (sb_out) {
             char nbuf[32];
             snprintf(nbuf, sizeof(nbuf), "%d", count);
@@ -1643,13 +1756,13 @@ static void pap_list_op(Papagaio *ctx, const Symbols *sym,
         }
     }
     /* set: replace element at index */
-    else if (OP_IS("set")) {
+    else if (OP_IS("set", 2, 2)) {
         if (block_count >= 2) {
-            char *idx_str = pap_process_sv(ctx, raw_blocks[0]);
+            char *idx_str = pap_process_sv(ctx, sym, raw_blocks[0]);
             int idx = pap_list_normalize_idx(idx_str, count);
             free(idx_str);
             if (idx >= 0) {
-                char *content = pap_process_sv(ctx, raw_blocks[1]);
+                char *content = pap_process_sv(ctx, sym, raw_blocks[1]);
                 free(parts[idx]);
                 parts[idx] = content;
                 mutated = 1;
@@ -1657,16 +1770,16 @@ static void pap_list_op(Papagaio *ctx, const Symbols *sym,
         }
     }
     /* push: append to end */
-    else if (OP_IS("push")) {
+    else if (OP_IS("push", 1, 4)) {
         for (int i = 0; i < block_count; i++) {
-            char *content = pap_process_sv(ctx, raw_blocks[i]);
+            char *content = pap_process_sv(ctx, sym, raw_blocks[i]);
             parts = (char **)realloc(parts, sizeof(char *) * (size_t)(count + 1));
             parts[count++] = content;
             mutated = 1;
         }
     }
     /* pop: remove and emit last element */
-    else if (OP_IS("pop")) {
+    else if (OP_IS("pop", 0, 0)) {
         if (count > 0) {
             if (sb_out) sb_append_n(sb_out, parts[count-1], strlen(parts[count-1]));
             free(parts[count-1]);
@@ -1675,7 +1788,7 @@ static void pap_list_op(Papagaio *ctx, const Symbols *sym,
         }
     }
     /* shift: remove and emit first element */
-    else if (OP_IS("shift")) {
+    else if (OP_IS("shift", 0, 0)) {
         if (count > 0) {
             if (sb_out) sb_append_n(sb_out, parts[0], strlen(parts[0]));
             free(parts[0]);
@@ -1687,9 +1800,9 @@ static void pap_list_op(Papagaio *ctx, const Symbols *sym,
         }
     }
     /* unshift: prepend to front */
-    else if (OP_IS("unshift")) {
+    else if (OP_IS("unshift", 1, 4)) {
         for (int i = block_count - 1; i >= 0; i--) {
-            char *content = pap_process_sv(ctx, raw_blocks[i]);
+            char *content = pap_process_sv(ctx, sym, raw_blocks[i]);
             parts = (char **)realloc(parts, sizeof(char *) * (size_t)(count + 1));
             memmove(parts + 1, parts, sizeof(char *) * (size_t)count);
             parts[0] = content;
@@ -1698,14 +1811,14 @@ static void pap_list_op(Papagaio *ctx, const Symbols *sym,
         }
     }
     /* insert: insert before index */
-    else if (OP_IS("insert")) {
+    else if (OP_IS("insert", 2, 2)) {
         if (block_count >= 2) {
-            char *idx_str = pap_process_sv(ctx, raw_blocks[0]);
+            char *idx_str = pap_process_sv(ctx, sym, raw_blocks[0]);
             int raw_idx = atoi(idx_str); free(idx_str);
             if (raw_idx < 0) raw_idx = count + raw_idx;
             if (raw_idx < 0) raw_idx = 0;
             if (raw_idx > count) raw_idx = count;
-            char *content = pap_process_sv(ctx, raw_blocks[1]);
+            char *content = pap_process_sv(ctx, sym, raw_blocks[1]);
             parts = (char **)realloc(parts, sizeof(char *) * (size_t)(count + 1));
             memmove(parts + raw_idx + 1, parts + raw_idx,
                     sizeof(char *) * (size_t)(count - raw_idx));
@@ -1715,9 +1828,9 @@ static void pap_list_op(Papagaio *ctx, const Symbols *sym,
         }
     }
     /* remove: delete element at index */
-    else if (OP_IS("remove")) {
+    else if (OP_IS("remove", 1, 1)) {
         if (block_count >= 1 && count > 0) {
-            char *idx_str = pap_process_sv(ctx, raw_blocks[0]);
+            char *idx_str = pap_process_sv(ctx, sym, raw_blocks[0]);
             int idx = pap_list_normalize_idx(idx_str, count);
             free(idx_str);
             if (idx >= 0) {
@@ -1732,10 +1845,10 @@ static void pap_list_op(Papagaio *ctx, const Symbols *sym,
         }
     }
     /* swap: exchange two elements */
-    else if (OP_IS("swap")) {
+    else if (OP_IS("swap", 2, 2)) {
         if (block_count >= 2 && count > 1) {
-            char *ia_str = pap_process_sv(ctx, raw_blocks[0]);
-            char *ib_str = pap_process_sv(ctx, raw_blocks[1]);
+            char *ia_str = pap_process_sv(ctx, sym, raw_blocks[0]);
+            char *ib_str = pap_process_sv(ctx, sym, raw_blocks[1]);
             int ia = pap_list_normalize_idx(ia_str, count);
             int ib = pap_list_normalize_idx(ib_str, count);
             free(ia_str); free(ib_str);
@@ -1746,7 +1859,7 @@ static void pap_list_op(Papagaio *ctx, const Symbols *sym,
         }
     }
     /* reverse: invert element order */
-    else if (OP_IS("reverse")) {
+    else if (OP_IS("reverse", 0, 0)) {
         if (count > 1) {
             for (int lo = 0, hi = count - 1; lo < hi; lo++, hi--) {
                 char *tmp = parts[lo]; parts[lo] = parts[hi]; parts[hi] = tmp;
@@ -1755,18 +1868,17 @@ static void pap_list_op(Papagaio *ctx, const Symbols *sym,
         }
     }
     /* join: emit list with a different separator (non-mutating) */
-    else if (OP_IS("join")) {
+    else if (OP_IS("join", 1, 1)) {
         if (block_count >= 1 && sb_out) {
-            char *new_sep = pap_process_sv(ctx, raw_blocks[0]);
-            char *joined  = pap_list_join(parts, count, new_sep, strlen(new_sep));
-            sb_append_n(sb_out, joined, strlen(joined));
-            free(joined); free(new_sep);
+            char *new_sep = pap_process_sv(ctx, sym, raw_blocks[0]);
+            pap_list_write(sb_out, parts, count, new_sep, strlen(new_sep), 0);
+            free(new_sep);
         }
     }
     /* find: find pattern in list elements and emit WHOLE element */
-    else if (OP_IS("find")) {
+    else if (OP_IS("find", 1, 1)) {
         if (block_count >= 1 && sb_out) {
-            char *pat_str = pap_process_sv(ctx, raw_blocks[0]);
+            char *pat_str = pap_process_sv(ctx, sym, raw_blocks[0]);
             Pattern p; memset(&p, 0, sizeof(p)); parse_pattern_ex(pat_str, &p, sym);
             for (int i = 0; i < count; i++) {
                 Match m; memset(&m, 0, sizeof(m)); m.ctx = ctx;
@@ -1783,9 +1895,9 @@ static void pap_list_op(Papagaio *ctx, const Symbols *sym,
         }
     }
     /* contains: find pattern and emit start index WITHIN the element */
-    else if (OP_IS("contains")) {
+    else if (OP_IS("contains", 1, 1)) {
         if (block_count >= 1 && sb_out) {
-            char *pat_str = pap_process_sv(ctx, raw_blocks[0]);
+            char *pat_str = pap_process_sv(ctx, sym, raw_blocks[0]);
             Pattern p; memset(&p, 0, sizeof(p)); parse_pattern_ex(pat_str, &p, sym);
             for (int i = 0; i < count; i++) {
                 Match m; memset(&m, 0, sizeof(m)); m.ctx = ctx;
@@ -1803,10 +1915,10 @@ static void pap_list_op(Papagaio *ctx, const Symbols *sym,
         }
     }
     /* replace: find pattern in elements, replace it, emit old match, update var */
-    else if (OP_IS("replace")) {
+    else if (OP_IS("replace", 2, 2)) {
         if (block_count >= 2) {
-            char *pat_str = pap_process_sv(ctx, raw_blocks[0]);
-            char *rep_str = pap_process_sv(ctx, raw_blocks[1]);
+            char *pat_str = pap_process_sv(ctx, sym, raw_blocks[0]);
+            char *rep_str = pap_process_sv(ctx, sym, raw_blocks[1]);
             Pattern p; memset(&p, 0, sizeof(p)); parse_pattern_ex(pat_str, &p, sym);
             for (int i = 0; i < count; i++) {
                 Match m; memset(&m, 0, sizeof(m)); m.ctx = ctx;
@@ -1834,13 +1946,13 @@ static void pap_list_op(Papagaio *ctx, const Symbols *sym,
     }
 
     /* slice: returns sub-list from start to end */
-    else if (OP_IS("slice")) {
+    else if (OP_IS("slice", 1, 2)) {
         if (block_count >= 1 && sb_out) {
-            char *s1 = pap_process_sv(ctx, raw_blocks[0]);
+            char *s1 = pap_process_sv(ctx, sym, raw_blocks[0]);
             int start = atoi(s1); free(s1);
             int end = count;
             if (block_count >= 2) {
-                char *s2 = pap_process_sv(ctx, raw_blocks[1]);
+                char *s2 = pap_process_sv(ctx, sym, raw_blocks[1]);
                 end = atoi(s2); free(s2);
             }
             if (start < 0) start = count + start;
@@ -1848,19 +1960,21 @@ static void pap_list_op(Papagaio *ctx, const Symbols *sym,
             if (start < 0) start = 0;
             if (end > count) end = count;
             if (start < end) {
-                char *res = pap_list_join(parts + start, end - start, sep_str, seplen);
-                sb_append_n(sb_out, res, strlen(res));
-                free(res);
+                pap_list_write(sb_out, parts + start, end - start, sep_str, seplen, 1);
             }
         }
+    } else if (ctx->strict_depth) {
+        pap_set_error(ctx, "$list: unknown operation $%.*s", (int)oplen, op);
     }
+#undef OP_IS
 
 done:
     /* Persist mutation back to variable */
     if (mutated) {
-        char *new_val = pap_list_join(parts, count, sep_str, seplen);
-        pap_var_update(ctx, sym, name, nlen, new_val);
-        free(new_val);
+        StrBuf new_val; sb_init(&new_val);
+        pap_list_write(&new_val, parts, count, sep_str, seplen, 1);
+        pap_var_update(ctx, sym, name, nlen, new_val.data);
+        sb_free(&new_val);
     }
 
     pap_list_free(parts, count);
@@ -1930,60 +2044,6 @@ static char *pap_process_impl(const char *input,
     return result;
 }
 
-/* =========================================================================
- * Plugin Implementation Helpers
- * ====================================================================== */
-
-static LouroVariable papagaio_louro_lookup(void *context, const char *name, int len) {
-    Papagaio *ctx = (Papagaio*)context;
-    for (int i = 0; i < ctx->math_count; ++i) {
-        if (strlen(ctx->math_funcs[i].name) == (size_t)len && strncmp(ctx->math_funcs[i].name, name, len) == 0) {
-            return ctx->math_funcs[i];
-        }
-    }
-    LouroVariable null_var = {0};
-    return null_var;
-}
-
-int papagaio_register_math_generic(Papagaio *ctx, const char *name, void *func, int arity, int is_closure, int is_pure, ...) {
-    void *userdata = NULL;
-    if (is_closure) {
-        va_list args;
-        va_start(args, is_pure);
-        userdata = va_arg(args, void*);
-        va_end(args);
-    }
-    if (!ctx || !name || !func) return -1;
-    if (ctx->math_count >= ctx->math_cap) {
-        ctx->math_cap = ctx->math_cap ? ctx->math_cap << 1 : 8;
-        ctx->math_funcs = (LouroVariable *)realloc(ctx->math_funcs, sizeof(LouroVariable) * ctx->math_cap);
-    }
-    LouroVariable *v = &ctx->math_funcs[ctx->math_count++];
-    memset(v, 0, sizeof(LouroVariable));
-    v->name = strdup(name);
-    v->address = func;
-    if (is_closure) {
-        v->type = LOURO_CLOSURE0 + arity;
-        if (is_pure) v->type |= LOURO_FLAG_PURE;
-        v->context = userdata;
-    } else {
-        v->type = LOURO_FUNCTION0 + arity;
-        if (is_pure) v->type |= LOURO_FLAG_PURE;
-    }
-    return 0;
-}
-
-void papagaio_clear_math(Papagaio *ctx) {
-    if (!ctx) return;
-    for (int i = 0; i < ctx->math_count; i++) {
-        if (ctx->math_funcs[i].name) {
-            free(ctx->math_funcs[i].name);
-            ctx->math_funcs[i].name = NULL;
-        }
-    }
-    ctx->math_count = 0;
-}
-
 int papagaio_has_modifier(Papagaio *ctx, const char *name)
 {
     if (!ctx || !name) return 0;
@@ -2003,113 +2063,6 @@ void papagaio_clear_modifiers(Papagaio *ctx)
         }
     }
     ctx->mod_count = 0;
-}
-
-int papagaio_register_math_infix(Papagaio *ctx, const char *name, void *func, int precedence, int is_closure, ...) {
-    void *userdata = NULL;
-    if (is_closure) { va_list args; va_start(args, is_closure); userdata = va_arg(args, void*); va_end(args); }
-    if (!ctx || !name || !func) return -1;
-    if (ctx->math_count >= ctx->math_cap) {
-        ctx->math_cap = ctx->math_cap ? ctx->math_cap << 1 : 8;
-        ctx->math_funcs = (LouroVariable *)realloc(ctx->math_funcs, sizeof(LouroVariable) * ctx->math_cap);
-    }
-    LouroVariable *v = &ctx->math_funcs[ctx->math_count++];
-    memset(v, 0, sizeof(LouroVariable));
-    v->name = strdup(name);
-    v->address = func;
-    v->type = LOURO_OPERATOR | LOURO_FLAG_INFIX | (is_closure ? LOURO_CLOSURE2 : (LOURO_FUNCTION2 | LOURO_FLAG_PURE)) | (precedence << 16);
-    v->context = userdata;
-    return 0;
-}
-
-int papagaio_register_math_prefix(Papagaio *ctx, const char *name, void *func, int precedence, int is_closure, ...) {
-    void *userdata = NULL;
-    if (is_closure) { va_list args; va_start(args, is_closure); userdata = va_arg(args, void*); va_end(args); }
-    if (!ctx || !name || !func) return -1;
-    if (ctx->math_count >= ctx->math_cap) {
-        ctx->math_cap = ctx->math_cap ? ctx->math_cap << 1 : 8;
-        ctx->math_funcs = (LouroVariable *)realloc(ctx->math_funcs, sizeof(LouroVariable) * ctx->math_cap);
-    }
-    LouroVariable *v = &ctx->math_funcs[ctx->math_count++];
-    memset(v, 0, sizeof(LouroVariable));
-    v->name = strdup(name);
-    v->address = func;
-    v->type = LOURO_OPERATOR | LOURO_FLAG_PREFIX | (is_closure ? LOURO_CLOSURE1 : (LOURO_FUNCTION1 | LOURO_FLAG_PURE)) | (precedence << 16);
-    v->context = userdata;
-    return 0;
-}
-
-int papagaio_register_math_postfix(Papagaio *ctx, const char *name, void *func, int precedence, int is_closure, ...) {
-    void *userdata = NULL;
-    if (is_closure) { va_list args; va_start(args, is_closure); userdata = va_arg(args, void*); va_end(args); }
-    if (!ctx || !name || !func) return -1;
-    if (ctx->math_count >= ctx->math_cap) {
-        ctx->math_cap = ctx->math_cap ? ctx->math_cap << 1 : 8;
-        ctx->math_funcs = (LouroVariable *)realloc(ctx->math_funcs, sizeof(LouroVariable) * ctx->math_cap);
-    }
-    LouroVariable *v = &ctx->math_funcs[ctx->math_count++];
-    memset(v, 0, sizeof(LouroVariable));
-    v->name = strdup(name);
-    v->address = func;
-    v->type = LOURO_OPERATOR | LOURO_FLAG_POSTFIX | (is_closure ? LOURO_CLOSURE1 : (LOURO_FUNCTION1 | LOURO_FLAG_PURE)) | (precedence << 16);
-    v->context = userdata;
-    return 0;
-}
-
-int papagaio_register_math_infix_right(Papagaio *ctx, const char *name, void *func, int precedence, int is_closure, ...) {
-    void *userdata = NULL;
-    if (is_closure) { va_list args; va_start(args, is_closure); userdata = va_arg(args, void*); va_end(args); }
-    if (!ctx || !name || !func) return -1;
-    if (ctx->math_count >= ctx->math_cap) {
-        ctx->math_cap = ctx->math_cap ? ctx->math_cap << 1 : 8;
-        ctx->math_funcs = (LouroVariable *)realloc(ctx->math_funcs, sizeof(LouroVariable) * ctx->math_cap);
-    }
-    LouroVariable *v = &ctx->math_funcs[ctx->math_count++];
-    memset(v, 0, sizeof(LouroVariable));
-    v->name = strdup(name);
-    v->address = func;
-    v->type = LOURO_OPERATOR | LOURO_FLAG_INFIX | LOURO_FLAG_RIGHT_ASSOC | (is_closure ? LOURO_CLOSURE2 : (LOURO_FUNCTION2 | LOURO_FLAG_PURE)) | (precedence << 16);
-    v->context = userdata;
-    return 0;
-}
-
-int papagaio_register_math_ternary(Papagaio *ctx, const char *name, const char *sep2, void *func, int precedence, int is_closure, ...) {
-    void *userdata = NULL;
-    if (is_closure) { va_list args; va_start(args, is_closure); userdata = va_arg(args, void*); va_end(args); }
-    if (!ctx || !name || !func) return -1;
-    if (ctx->math_count >= ctx->math_cap) {
-        ctx->math_cap = ctx->math_cap ? ctx->math_cap << 1 : 8;
-        ctx->math_funcs = (LouroVariable *)realloc(ctx->math_funcs, sizeof(LouroVariable) * ctx->math_cap);
-    }
-    LouroVariable *v = &ctx->math_funcs[ctx->math_count++];
-    memset(v, 0, sizeof(LouroVariable));
-    v->name = strdup(name);
-    v->address = func;
-    v->type = LOURO_OPERATOR | LOURO_FLAG_TERNARY | LOURO_FLAG_INFIX | (is_closure ? LOURO_CLOSURE3 : (LOURO_FUNCTION3 | LOURO_FLAG_PURE)) | (precedence << 16);
-    v->separator = v->name;
-    v->separator2 = sep2 ? strdup(sep2) : NULL;
-    v->context = userdata;
-    return 0;
-}
-
-int papagaio_register_math_quaternary(Papagaio *ctx, const char *name, const char *sep2, const char *sep3, void *func, int precedence, int is_closure, ...) {
-    void *userdata = NULL;
-    if (is_closure) { va_list args; va_start(args, is_closure); userdata = va_arg(args, void*); va_end(args); }
-    if (!ctx || !name || !func) return -1;
-    if (ctx->math_count >= ctx->math_cap) {
-        ctx->math_cap = ctx->math_cap ? ctx->math_cap << 1 : 8;
-        ctx->math_funcs = (LouroVariable *)realloc(ctx->math_funcs, sizeof(LouroVariable) * ctx->math_cap);
-    }
-    LouroVariable *v = &ctx->math_funcs[ctx->math_count++];
-    memset(v, 0, sizeof(LouroVariable));
-    v->name = strdup(name);
-    v->address = func;
-    v->type = LOURO_OPERATOR | LOURO_FLAG_QUATERNARY | LOURO_FLAG_PREFIX | (is_closure ? LOURO_CLOSURE3 : (LOURO_FUNCTION3 | LOURO_FLAG_PURE)) | (precedence << 16);
-    v->separator = v->name;
-    v->separator2 = sep2 ? strdup(sep2) : NULL;
-    v->separator3 = sep3 ? strdup(sep3) : NULL;
-    v->context = userdata;
-    return 0;
 }
 
 int papagaio_register_command(Papagaio *ctx, const char *name, PapCommandHandler handler, void *ud)
@@ -2179,7 +2132,6 @@ Papagaio *papagaio_open(void)
     ctx->commands   = NULL; ctx->cmd_count = 0; ctx->cmd_cap = 0;
     ctx->modifiers  = NULL; ctx->mod_count = 0; ctx->mod_cap = 0;
     ctx->finalizers = NULL; ctx->fin_count = 0; ctx->fin_cap = 0;
-    ctx->math_funcs = NULL; ctx->math_count = 0; ctx->math_cap = 0;
     ctx->argc       = 0;    ctx->argv      = NULL;
     ctx->auto_export = 1;
     ctx->global_scope = (Scope *)malloc(sizeof(Scope));
@@ -2191,6 +2143,7 @@ Papagaio *papagaio_open(void)
     ctx->depth = 0;
     ctx->disable_sandbox = 0;
     ctx->disable_patterns = 0;
+    ctx->list_depth = 0;
     ctx->normalize_mode = 0;
     ctx->strict_depth = 0;
     ctx->error_msg = NULL;
@@ -2216,14 +2169,6 @@ void papagaio_close(Papagaio *ctx)
             free((void*)ctx->modifiers[i].name);
         }
         free(ctx->modifiers);
-    }
-    if (ctx->math_funcs) {
-        for (int i = 0; i < ctx->math_count; i++) {
-            free((void*)ctx->math_funcs[i].name);
-            if (ctx->math_funcs[i].separator2) free((void*)ctx->math_funcs[i].separator2);
-            if (ctx->math_funcs[i].separator3) free((void*)ctx->math_funcs[i].separator3);
-        }
-        free(ctx->math_funcs);
     }
     free(ctx->finalizers);
     while (ctx->current_scope) {
@@ -2414,7 +2359,7 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                         (nfl == 8 && memcmp(src + njs, "includes", 8) == 0) ||
                         (nfl == 7 && memcmp(src + njs, "replace",  7) == 0)) {
                         /* Process block content as initial value */
-                        char *cur_val = pap_process_sv(ctx, blk_b);
+                        char *cur_val = pap_process_sv(ctx, sym, blk_b);
                         size_t cp = jb;
                         StrView so_f = { sym->open,  strlen(sym->open)  };
                         StrView sc_f = { sym->close, strlen(sym->close) };
@@ -2440,7 +2385,9 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                             while (j3 < len && isspace((unsigned char)src[j3])) j3++;
                             if (j3 >= len || !str_pfx(src + j3, sym->open)) break;
                             StrView blk; j3 = (size_t)extract_block(src, (int)j3, so_f, sc_f, &blk);
-                            char *arg = (is_repeat || is_while || is_until || is_find || is_includes || is_replace) ? NULL : pap_process_sv(ctx, blk);
+                            char *arg = NULL;
+                            if (is_cmp || is_byte || (is_then && *cur_val) || (is_else && !*cur_val))
+                                arg = pap_process_sv(ctx, sym, blk);
 
                             if (is_cmp) {
                                 if (strcmp(cur_val, arg) != 0) { free(cur_val); cur_val = strdup(""); }
@@ -2454,7 +2401,7 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                 char b[2] = {(char)code, '\0'};
                                 free(cur_val); cur_val = strdup(b);
                             } else if (is_find) {
-                                char *pat_str = pap_process_sv(ctx, blk);
+                                char *pat_str = pap_process_sv(ctx, sym, blk);
                                 Pattern p; memset(&p, 0, sizeof(p)); parse_pattern_ex(pat_str, &p, sym);
                                 Match m; memset(&m, 0, sizeof(m)); m.ctx = ctx;
                                 char *match_res = strdup("");
@@ -2471,7 +2418,7 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                 free(cur_val); cur_val = match_res;
                                 free_pattern(&p); free(pat_str);
                             } else if (is_includes) {
-                                char *pat_str = pap_process_sv(ctx, blk);
+                                char *pat_str = pap_process_sv(ctx, sym, blk);
                                 Pattern p; memset(&p, 0, sizeof(p)); parse_pattern_ex(pat_str, &p, sym);
                                 Match m; memset(&m, 0, sizeof(m)); m.ctx = ctx;
                                 char *idx_res = strdup("");
@@ -2487,12 +2434,12 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                 free(cur_val); cur_val = idx_res;
                                 free_pattern(&p); free(pat_str);
                             } else if (is_replace) {
-                                char *pat_str = pap_process_sv(ctx, blk);
+                                char *pat_str = pap_process_sv(ctx, sym, blk);
                                 while (j3 < len && isspace((unsigned char)src[j3])) j3++;
                                 if (j3 < len && str_pfx(src + j3, sym->open)) {
                                     StrView rep_blk;
                                     j3 = (size_t)extract_block(src, (int)j3, so_f, sc_f, &rep_blk);
-                                    char *rep_str = pap_process_sv(ctx, rep_blk);
+                                    char *rep_str = pap_process_sv(ctx, sym, rep_blk);
                                     Pattern p; memset(&p, 0, sizeof(p)); parse_pattern_ex(pat_str, &p, sym);
                                     Match m; memset(&m, 0, sizeof(m)); m.ctx = ctx;
                                     int replaced = 0;
@@ -2524,21 +2471,21 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                 }
                                 free(pat_str);
                             } else if (is_repeat) {
-                                char *times_str = pap_process_sv(ctx, blk);
+                                char *times_str = pap_process_sv(ctx, sym, blk);
                                 int times = atoi(times_str); free(times_str);
                                 while (j3 < len && isspace((unsigned char)src[j3])) j3++;
                                 if (j3 < len && str_pfx(src + j3, sym->open)) {
                                     StrView code_blk;
                                     j3 = (size_t)extract_block(src, (int)j3, so_f, sc_f, &code_blk);
                                     for (int t = 0; t < times; t++) {
-                                        char *tmp = pap_process_sv(ctx, code_blk);
+                                        char *tmp = pap_process_sv(ctx, sym, code_blk);
                                         free(tmp);
                                     }
                                 }
                                 free(cur_val); cur_val = strdup("");
                             } else if (is_while || is_until) {
                                 StrView pat_blk = blk;
-                                char *pat_str = pap_process_sv(ctx, pat_blk);
+                                char *pat_str = pap_process_sv(ctx, sym, pat_blk);
                                 Pattern pat; parse_pattern_ex(pat_str, &pat, sym);
                                 free(pat_str);
                                 
@@ -2548,8 +2495,8 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                     j3 = (size_t)extract_block(src, (int)j3, so_f, sc_f, &code_blk);
                                     StrBuf comb; sb_init(&comb);
                                     char *last_res = strdup("");
-                                    while (1) {
-                                        char *iter = pap_process_sv(ctx, code_blk);
+                                    while (!ctx->error_msg) {
+                                        char *iter = pap_process_sv(ctx, sym, code_blk);
                                         Match m; m.ctx = ctx;
                                         int matches = match_pattern(ctx, iter, (int)strlen(iter), &pat, 0, &m);
                                         if (matches) free_match(&m);
@@ -2593,7 +2540,7 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                             memcpy(arg, blk.ptr, blk.len); arg[blk.len] = '\0';
                             int old_strict = ctx->strict_depth;
                             ctx->strict_depth++;
-                            char *res = papagaio_process_text(ctx, arg, blk.len);
+                            char *res = pap_process_text_impl(ctx, arg, blk.len, *sym);
                             ctx->strict_depth = old_strict;
                             if (res && !ctx->error_msg) sb_append_n(&out, res, strlen(res));
                             free(res);
@@ -2656,46 +2603,12 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                         if (j < len && str_pfx(src + j, sym->open)) {
                             StrView blk;
                             int next = extract_block(src, (int)j, (StrView){sym->open, strlen(sym->open)}, (StrView){sym->close, strlen(sym->close)}, &blk);
-                            char *arg = pap_process_sv(ctx, blk);
+                            char *arg = pap_process_sv(ctx, sym, blk);
                             int code = atoi(arg);
                             free(arg);
                             sb_append_char(&out, (char)code);
                             i = (size_t)next; continue;
                         }
-                    }
-                }
-                
-                if (klen == 4 && memcmp(src + ks, "math", 4) == 0) {
-                    while(j < len && isspace((unsigned char)src[j])) j++;
-                    if (j < len && str_pfx(src + j, sym->open)) {
-                        StrView blk;
-                        int next = extract_block(src, (int)j, (StrView){sym->open, strlen(sym->open)}, (StrView){sym->close, strlen(sym->close)}, &blk);
-                        char *arg = pap_process_sv(ctx, blk);
-                        int err = 0;
-                        LouroVariable scope[] = { LOURO_STD, LOURO_MATH };
-                        int count = sizeof(scope) / sizeof(scope[0]);
-                        LouroExpression *expr = louro_compile_ex(arg, scope, count, papagaio_louro_lookup, ctx, &err);
-                        if (expr) {
-                            double result = louro_evaluate(expr);
-                            louro_free(expr);
-                            if (ctx->strict_depth > 0 && isnan(result)) {
-                                pap_set_error(ctx, "$math{%s}: evaluation failed", arg);
-                            } else {
-                                char res_buf[64];
-                                if (result == (long long)result) {
-                                    snprintf(res_buf, sizeof(res_buf), "%lld", (long long)result);
-                                } else {
-                                    snprintf(res_buf, sizeof(res_buf), "%g", result);
-                                }
-                                sb_append_n(&out, res_buf, strlen(res_buf));
-                            }
-                        } else if (ctx->strict_depth > 0) {
-                            pap_set_error(ctx, "$math{%s}: invalid expression", arg);
-                        }
-                        free(arg);
-                        j = (size_t)next;
-                        if (j < len && src[j] == '$') { j++; while (j < len && isspace((unsigned char)src[j])) j++; }
-                        i = j; continue;
                     }
                 }
 
@@ -2713,7 +2626,7 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                         if (j_next < len && str_pfx(src + j_next, sym->open)) {
                             StrView val_blk;
                             j_next = (size_t)extract_block(src, (int)j_next, so, sc, &val_blk);
-                            char *processed_val = papagaio_process_text(ctx, val_blk.ptr, val_blk.len);
+                            char *processed_val = pap_process_text_impl(ctx, val_blk.ptr, val_blk.len, *sym);
                             ScopeMode assign_scope = pending_scope;
                             pending_scope = SCOPE_AUTO;
                             if (processed_val) {
@@ -2732,6 +2645,7 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
 
 
                 /* Check for $NAME$list{sep}$OP{...} list operations */
+                char *list_value = NULL;
                 if (j < len && src[j] == '$') {
                     size_t j2 = j + 1;
                     size_t ms = j2;
@@ -2747,7 +2661,7 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                         if (j3 < len && str_pfx(src + j3, sym->open)) {
                             StrView sep_blk;
                             j3 = (size_t)extract_block(src, (int)j3, so, sc, &sep_blk);
-                            char *sep_str = pap_process_sv(ctx, sep_blk);
+                            char *sep_str = pap_process_sv(ctx, sym, sep_blk);
                             
                             /* Look for next $command */
                             while (j3 < len && isspace((unsigned char)src[j3])) j3++;
@@ -2770,9 +2684,10 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                     jb = (size_t)extract_block(src, (int)jb, so, sc, &blocks[bcount++]);
                                 }
                                 
-                                pap_list_op(ctx, sym, &out, src + ks, klen, sep_str, strlen(sep_str), src + ops, oplen, blocks, bcount);
-                                i = jb; free(sep_str);
-                                continue;
+                                StrBuf result; sb_init(&result);
+                                pap_list_op(ctx, sym, &result, src + ks, klen, sep_str, strlen(sep_str), src + ops, oplen, blocks, bcount);
+                                list_value = result.data;
+                                j = jb;
                             }
                             free(sep_str);
                         }
@@ -2780,9 +2695,10 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                 }
 
                 /* ---- Flow control: $compare{}, $then{}, $else{} ----
-                 * Two entry points:
+                 * Three entry points:
                  *   A) $NAME$compare/then/else{...}  -- NAME is a known variable
                  *   B) standalone $then{...} / $else{...} / $compare{...} -- input = ""
+                 *   C) $NAME$list{sep}$OP... -- input = emitted list result
                  *
                  * Semantics:
                  *   compare{B}: cur==B  → keep cur; cur!=B → cur=""
@@ -2810,7 +2726,7 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
 
                     /* Check if current NAME is followed by a flow op */
                     int next_is_flow = 0;
-                    if (!cur_is_flow && j < len && src[j] == '$') {
+                    if (!list_value && !cur_is_flow && j < len && src[j] == '$') {
                         size_t nj = j + 1, njs = nj;
                         while (nj < len && (isalnum((unsigned char)src[nj]) || src[nj] == '_')) nj++;
                         size_t nfl = nj - njs;
@@ -2841,7 +2757,7 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                         }
                     }
 
-                    if (cur_is_flow || next_is_flow) {
+                    if (list_value || cur_is_flow || next_is_flow) {
                         StrView so_f = { sym->open,  strlen(sym->open)  };
                         StrView sc_f = { sym->close, strlen(sym->close) };
 
@@ -2849,7 +2765,11 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                         char *cur_val;
                         size_t cp; /* position in src where we scan flow ops */
 
-                        if (cur_is_flow) {
+                        int persist = !list_value && !cur_is_flow;
+                        if (list_value) {
+                            cur_val = list_value;
+                            cp = j;
+                        } else if (cur_is_flow) {
                             cur_val = strdup("");
                             cp = i; /* Start from the current $ to pick up the first op */
                         } else {
@@ -2887,7 +2807,9 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
 
                             StrView blk;
                             j3 = (size_t)extract_block(src, (int)j3, so_f, sc_f, &blk);
-                            char *arg = (is_repeat || is_while || is_until || is_find || is_contains || is_replace || is_slice) ? NULL : pap_process_sv(ctx, blk);
+                            char *arg = NULL;
+                            if (is_cmp || is_byte || (is_then && *cur_val) || (is_else && !*cur_val))
+                                arg = pap_process_sv(ctx, sym, blk);
 
                             if (is_cmp) {
                                 if (strcmp(cur_val, arg) != 0) { free(cur_val); cur_val = strdup(""); }
@@ -2903,12 +2825,12 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                 if (nv) { 
                                     cur_val = nv; cur_val[cl] = (char)code; cur_val[cl+1] = '\0'; 
                                     /* Persist back to variable if we have a name */
-                                    if (klen > 0) {
+                                    if (persist) {
                                         pap_var_update(ctx, sym, src + ks, klen, cur_val);
                                     }
                                 }
                             } else if (is_find) {
-                                char *pat_str = pap_process_sv(ctx, blk);
+                                char *pat_str = pap_process_sv(ctx, sym, blk);
                                 Pattern p; memset(&p, 0, sizeof(p)); parse_pattern_ex(pat_str, &p, sym);
                                 Match m; memset(&m, 0, sizeof(m)); m.ctx = ctx;
                                 char *match_res = strdup("");
@@ -2925,7 +2847,7 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                 free(cur_val); cur_val = match_res;
                                 free_pattern(&p); free(pat_str);
                             } else if (is_slice) {
-                                char *s1 = pap_process_sv(ctx, blk);
+                                char *s1 = pap_process_sv(ctx, sym, blk);
                                 int start = atoi(s1); free(s1);
                                 int end = (int)strlen(cur_val);
 
@@ -2935,7 +2857,7 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                 if (j2_sl < len && str_pfx(src + j2_sl, sym->open)) {
                                     StrView blk2;
                                     j3 = (size_t)extract_block(src, (int)j2_sl, so_f, sc_f, &blk2);
-                                    char *s2 = pap_process_sv(ctx, blk2);
+                                    char *s2 = pap_process_sv(ctx, sym, blk2);
                                     end = atoi(s2); free(s2);
                                 }
 
@@ -2952,7 +2874,7 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                 }
                                 free(cur_val); cur_val = slice_res;
                             } else if (is_contains) {
-                                char *pat_str = pap_process_sv(ctx, blk);
+                                char *pat_str = pap_process_sv(ctx, sym, blk);
                                 Pattern p; memset(&p, 0, sizeof(p)); parse_pattern_ex(pat_str, &p, sym);
                                 Match m; memset(&m, 0, sizeof(m)); m.ctx = ctx;
                                 char *idx_res = strdup("");
@@ -2968,12 +2890,12 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                 free(cur_val); cur_val = idx_res;
                                 free_pattern(&p); free(pat_str);
                             } else if (is_replace) {
-                                char *pat_str = pap_process_sv(ctx, blk);
+                                char *pat_str = pap_process_sv(ctx, sym, blk);
                                 while (j3 < len && isspace((unsigned char)src[j3])) j3++;
                                 if (j3 < len && str_pfx(src + j3, sym->open)) {
                                     StrView rep_blk;
                                     j3 = (size_t)extract_block(src, (int)j3, so_f, sc_f, &rep_blk);
-                                    char *rep_str = pap_process_sv(ctx, rep_blk);
+                                    char *rep_str = pap_process_sv(ctx, sym, rep_blk);
                                     Pattern p; memset(&p, 0, sizeof(p)); parse_pattern_ex(pat_str, &p, sym);
                                     Match m; memset(&m, 0, sizeof(m)); m.ctx = ctx;
                                     int replaced = 0;
@@ -2991,7 +2913,7 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                             strcpy(new_val + m.start + rl, cur_val + m.end);
                                             
                                             /* Persistent update if applicable */
-                                            if (klen > 0) pap_var_update(ctx, sym, src + ks, klen, new_val);
+                                            if (persist) pap_var_update(ctx, sym, src + ks, klen, new_val);
                                             
                                             free(cur_val); cur_val = old_match;
                                             free(new_val); free(r); free_match(&m);
@@ -3005,21 +2927,21 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                 }
                                 free(pat_str);
                             } else if (is_repeat) {
-                                char *times_str = pap_process_sv(ctx, blk);
+                                char *times_str = pap_process_sv(ctx, sym, blk);
                                 int times = atoi(times_str); free(times_str);
                                 while (j3 < len && isspace((unsigned char)src[j3])) j3++;
                                 if (j3 < len && str_pfx(src + j3, sym->open)) {
                                     StrView code_blk;
                                     j3 = (size_t)extract_block(src, (int)j3, so_f, sc_f, &code_blk);
                                     for (int t = 0; t < times; t++) {
-                                        char *tmp = pap_process_sv(ctx, code_blk);
+                                        char *tmp = pap_process_sv(ctx, sym, code_blk);
                                         free(tmp);
                                     }
                                 }
                                 free(cur_val); cur_val = strdup("");
                             } else if (is_while) {
                                 StrView pat_blk = blk;
-                                char *pat_str = pap_process_sv(ctx, pat_blk);
+                                char *pat_str = pap_process_sv(ctx, sym, pat_blk);
                                 Pattern pat; parse_pattern_ex(pat_str, &pat, sym);
                                 
                                 while (j3 < len && isspace((unsigned char)src[j3])) j3++;
@@ -3027,8 +2949,8 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                     StrView code_blk;
                                     j3 = (size_t)extract_block(src, (int)j3, so_f, sc_f, &code_blk);
                                     char *last_res = strdup("");
-                                    while (1) {
-                                        char *iter = pap_process_sv(ctx, code_blk);
+                                    while (!ctx->error_msg) {
+                                        char *iter = pap_process_sv(ctx, sym, code_blk);
                                         Match m; m.ctx = ctx;
                                         int matches = match_pattern(ctx, iter, (int)strlen(iter), &pat, 0, &m);
                                         if (matches) free_match(&m);
@@ -3043,7 +2965,7 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                 free(pat_str);
                             } else if (is_until) {
                                 StrView pat_blk = blk;
-                                char *pat_str = pap_process_sv(ctx, pat_blk);
+                                char *pat_str = pap_process_sv(ctx, sym, pat_blk);
                                 Pattern pat; parse_pattern_ex(pat_str, &pat, sym);
                                 
                                 while (j3 < len && isspace((unsigned char)src[j3])) j3++;
@@ -3051,8 +2973,8 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                     StrView code_blk;
                                     j3 = (size_t)extract_block(src, (int)j3, so_f, sc_f, &code_blk);
                                     char *last_res = strdup("");
-                                    while (1) {
-                                        char *iter = pap_process_sv(ctx, code_blk);
+                                    while (!ctx->error_msg) {
+                                        char *iter = pap_process_sv(ctx, sym, code_blk);
                                         Match m; m.ctx = ctx;
                                         int matches = match_pattern(ctx, iter, (int)strlen(iter), &pat, 0, &m);
                                         if (matches) free_match(&m);
@@ -3075,6 +2997,7 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
 
                         sb_append_n(&out, cur_val, strlen(cur_val));
                         free(cur_val);
+                        if (cp == i) sb_append_char(&out, src[cp++]);
                         i = cp;
                         goto next_char;
                     }
@@ -3182,6 +3105,18 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                         }
                     }
                     i = j; goto next_char;
+                }
+
+                /* Resolve complete identifiers in a list body before adjacent
+                   values run together. In $acc$a, $a must not match $acc. */
+                if (ctx->list_depth && strcmp(sym->sigil, "$") == 0) {
+                    char *value = pap_var_lookup(ctx, sym, src + ks, klen);
+                    if (value) {
+                        sb_append_n(&out, value, strlen(value));
+                        free(value);
+                        i = j;
+                        continue;
+                    }
                 }
 
                 /* Direct Variable Support: $NAME aliasing $args$NAME
@@ -3548,8 +3483,13 @@ static char *handle_priorities(Papagaio *ctx, const char *src, size_t len, const
 
 char *papagaio_process_text(Papagaio *ctx, const char *input, size_t len)
 {
-    if (!ctx || !input) return NULL;
     Symbols sym = make_symbols(PAP_SIGIL, PAP_OPEN, PAP_CLOSE);
+    return pap_process_text_impl(ctx, input, len, sym);
+}
+
+static char *pap_process_text_impl(Papagaio *ctx, const char *input, size_t len, Symbols sym)
+{
+    if (!ctx || !input) return NULL;
 
     ctx->depth++;
     if (ctx->depth == 1) {
@@ -3652,7 +3592,9 @@ char *papagaio_process_text(Papagaio *ctx, const char *input, size_t len)
         Scope *s = scopes[si];
         
         for (int i = 0; i < s->rule_count; i++) {
-            int is_aliases_rule = (s->rules[i].m &&
+            /* List bodies have already expanded variable references as data. */
+            if (ctx->list_depth && s->rules[i].is_variable && strcmp(sym.sigil, "$") == 0) continue;
+            int is_aliases_rule = s->rules[i].is_variable || (s->rules[i].m &&
                                    s->rules[i].m[0] == '$' &&
                                    s->rules[i].m[1] == '$' &&
                                    strstr(s->rules[i].m, "$aliases{") != NULL);

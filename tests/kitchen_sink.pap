@@ -1,5 +1,5 @@
 $priority$max{
-  $pattern{TITLE}{Papagaio & Louro Kitchen Sink}
+  $pattern{TITLE}{Papagaio Kitchen Sink}
 }
 $never{
 ========================================================================
@@ -10,21 +10,20 @@ $never{
 
 $GLOBAL_NAME$from{Kitchen Sink Processor}
 
-// 1. Math and Logical Evaluation
-Math Simple:     $math{10 + 20 * 2}
-Math Logic:      $math{if 10 > 5 && 3 < 4 then 100 else 0 end}
-Math Built-in:   $math{floor(sqrt(16) * pi())}
-Math Quaternary: $math{if 1 == 0 then 5 else if 1 == 1 then 10 else 20 end end}
+// 1. Unary arithmetic with lists
+$TWO$from{x,x}$THREE$from{x,x,x}
+Sum:             $TWO$list{,}$append{$THREE}
+Product:         $TWO$list{,}$fold{}{$acc$list{,}$append{$THREE}}
 
 // 2. Variables and State Mutation
-$COUNTER$from{0}
-Initial Counter: $COUNTER
-Incrementing:    $COUNTER$from{$math{$COUNTER + 1}}
-Updated Counter: $COUNTER
+$COUNTER$from{}
+Initial Counter: $COUNTER$list{,}$count
+Incrementing:    $COUNTER$list{,}$push{x}
+Updated Counter: $COUNTER$list{,}$count
 
 // 3. Conditional Flow Control
-Flow True:       $COUNTER$compare{1}$then{Counter is 1!}$else{Counter is not 1!}
-Flow False:      $COUNTER$compare{99}$then{Counter is 99!}$else{Counter is not 99!}
+Flow True:       $COUNTER$list{,}$count$compare{1}$then{Counter is 1!}$else{Counter is not 1!}
+Flow False:      $COUNTER$list{,}$is_empty$then{Empty!}$else{Not empty!}
 Flow Fallback:   $EMPTY_VAR$from{}
                  $EMPTY_VAR$then{I have data!}$else{I am empty!}
 
@@ -41,6 +40,8 @@ $MY_LIST$from{apple,banana,orange}
 List Get 0:      $MY_LIST$list{,}$get{0}
 List Get Last:   $MY_LIST$list{,}$get{-1}
 List Count:      $MY_LIST$list{,}$count
+List Map:        $MY_LIST$list{,}$map{[$item]}
+List Filter:     $MY_LIST$list{,}$filter{$item$compare{banana}}
 
 Pushing item:    $MY_LIST$list{,}$push{grape}
 New List:        $MY_LIST
@@ -51,12 +52,9 @@ List after Pop:  $MY_LIST
 Join with pipe:  $MY_LIST$list{,}$join{ | }
 
 // 6. Loops (Repeat, While, Until)
-$ITER$from{1}
-Repeat 3x:
-$repeat{3}{
-  - Item $ITER
-  $ITER$from{$math{$ITER + 1}}
-}
+$ITER$from{}
+$repeat{3}{$ITER$list{,}$push{x}}
+Repeated: $ITER
 
 Repeat Loop 2:
 $repeat{3}{ Hello }

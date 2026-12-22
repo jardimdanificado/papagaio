@@ -241,23 +241,6 @@ To generate specific binary characters (such as null bytes) or handle complex AS
 - **`$ascii$code`** (Inline): E.g., `$ascii$65` outputs `A`
 - **`$ascii{code}`** (Block): E.g., `$ascii{0}` outputs a binary null byte (`\0`)
 
-### Mathematical Evaluation
-The **`$math{...}`** operator evaluates numeric and logical expressions through the integrated Louro engine. It supports floating-point arithmetic, trigonometric functions, exponents, comparisons, and logic. Papagaio processes the expression first, so variables can supply values.
-
-```text
-$X$from{5.5}
-$Y$from{4.5}
-$math{sqrt($X^2 + $Y^2 - 0.5)}
-```
-*Output: `7.07107`*
-
-**Comparisons and Logic Gates**
-Since comparison operators (`<`, `>`, `==`, `!=`) evaluate to `1` (true) or `0` (false), `$math` is perfect for chained conditionals when paired with Papagaio's flow controllers:
-```text
-$math{10 > 5}$compare{1}$then{ Math confirms 10 is greater than 5! }
-```
-*(Note: If the expression contains syntax errors like `$math{5 + *}`, the operator fails silently and emits an empty string to maintain engine stability).*
-
 ---
 
 ## Recursive Priority System
@@ -352,10 +335,21 @@ Any variable can be treated as a list by accessing it through the `$list` modifi
 $VARNAME$list{separator}$OPERATION{...arguments}
 ```
 
+An empty string represents an empty list. With a nonempty separator, `""` represents one empty item. For example, `a,,b` contains three items. A field can be quoted to include the separator: `"red,blue",green` has two items. Double a quote inside a quoted field. If the separator itself starts with `"`, use `'` for quoting instead.
+
+List-valued operations preserve item boundaries by quoting fields when needed. `$push{a,b}` adds **one** item; `$append{a,b}` concatenates **two** items with a comma separator. `$join` renders the decoded fields as plain text. An empty separator (`$list{}`) selects byte mode: one byte per item, no quoting, and results concatenate directly.
+
 ### Operations
 
 | Operation | Signature | Emits | Mutates |
 |---|---|---|---|
+| `head` | `$V$list{sep}$head` | First item, or empty text | No |
+| `tail` | `$V$list{sep}$tail` | List without its first item | No |
+| `is_empty` | `$V$list{sep}$is_empty` | `1` for an empty list, empty text otherwise | No |
+| `append` | `$V$list{sep}$append{other}` | Concatenation of both lists, using the same separator | No |
+| `map` | `$V$list{sep}$map{body}` | List of results, one per item | No |
+| `filter` | `$V$list{sep}$filter{predicate}` | Original items whose predicate emits nonempty text | No |
+| `fold` | `$V$list{sep}$fold{initial}{body}` | Final accumulator, or `initial` for an empty list | No |
 | `get` | `$V$list{sep}$get{idx}` | Element at index | No |
 | `set` | `$V$list{sep}$set{idx}{content}` | Nothing | Yes |
 | `push` | `$V$list{sep}$push{content}` | Nothing | Yes |
@@ -374,6 +368,22 @@ $VARNAME$list{separator}$OPERATION{...arguments}
 | `replace` | `$V$list{sep}$replace{pat}{rep}` | First match found; updates the **whole element** | Yes |
 
 **Index rules**: zero-based; negative indices count from the end (`-1` = last); out-of-range access emits `""` silently.
+
+### Iteration and scope
+
+`map`, `filter` and `fold` visit a snapshot from left to right. Each iteration binds `$item` in a fresh local scope. `fold` evaluates `initial` once and binds `$acc` to the previous result. The entire body output becomes the next accumulator. Nested operations restore the outer bindings. Explicit assignments and mutations inside a body still follow normal scope rules.
+
+Whitespace in a body is output. For predicates, even a space or `0` counts as true. Use `$compare` for exact text comparisons. Save list results with `$from` to reuse them.
+
+```text
+$L$from{red,blue,red}
+$L$list{,}$head$compare{red}$then{yes}$else{no}  → yes
+$L$list{,}$tail                                 → blue,red
+$L$list{,}$is_empty$then{empty}$else{full}       → full
+$L$list{,}$map{[$item]}                         → [red],[blue],[red]
+$L$list{,}$filter{$item$compare{red}}            → red,red
+$L$list{,}$fold{start}{$acc/$item}              → start/red/blue/red
+```
 
 ### Examples
 
@@ -418,33 +428,21 @@ $L$from{a,b,c,d,e}
 $L$list{,}$slice{1}{4}    → b,c,d
 ```
 
----
+### Unary arithmetic with lists
 
----
+Papagaio has no built-in arithmetic evaluator. Represent each unit by `x` and zero by an empty list. Addition concatenates lists. Multiplication appends the second list once per item in the first. `$count` is only needed to display a decimal result.
 
-## Mathematical and Logical Evaluation (`$math`)
-
-Papagaio integrates the powerful **Louro Engine** for deterministic, AOT-capable mathematical and logical evaluation. 
-
-### Syntax
-```
-$math{ expression }
-```
-
-### Features
-- **Arithmetic Operators:** `+`, `-`, `*`, `/`, `%` (modulo), `^` (exponentiation)
-- **Logical Operators:** `&&` (AND), `||` (OR), `!` (NOT)
-- **Comparisons:** `==`, `!=`, `<`, `<=`, `>`, `>=`
-- **Conditionals:** `if X then Y else Z end` (lazy evaluation)
-- **Variables:** Variables can be injected into math blocks by name or via `$pattern` substitution.
-- **Functions:** Includes a full standard math library (`sqrt`, `sin`, `cos`, `tan`, `log`, `exp`, `ceil`, `floor`, `abs`, `pi`, etc.)
-
-### Examples
 ```text
-$math{ 2 + 3 * 4 }             → 14
-$math{ if 10 > 5 then 1 else 0 end } → 1
-$math{ sqrt(16) * pi() }       → 12.56637...
+$A$from{x,x}
+$B$from{x,x,x}
+$SUM$from{$A$list{,}$append{$B}}
+$PRODUCT$from{$A$list{,}$fold{}{$acc$list{,}$append{$B}}}
+$SUM                       → x,x,x,x,x
+$PRODUCT                   → x,x,x,x,x,x
+$PRODUCT$list{,}$count     → 6
 ```
+
+[The unary calculator](examples/calculator.pap) also demonstrates subtraction floored at zero and integer division. Division consumes one marker from `LEFT` per input marker. Each time `LEFT` becomes empty, it resets to the divisor and adds one marker to the quotient.
 
 ---
 
@@ -459,17 +457,17 @@ Processes the content once in a nested scope with ordinary patterns disabled. Th
 Recursively evaluates the content **until it stops changing** (up to a safe internal limit). The final output is then returned to the parent scope, where it may trigger further pattern matching. This is ideal for deep transpilation and expanding generated code.
 
 ### `$never{...}`
-Completely escapes evaluation. The contents are extracted early and bypassed during all engine passes, ensuring that no patterns, math blocks, or variables inside the block are touched. The raw text is safely emitted exactly as it was written.
+Completely escapes evaluation. The contents are extracted early and bypassed during all engine passes, ensuring that no patterns, commands, or variables inside the block are touched. The raw text is safely emitted exactly as it was written.
 
 ### `$strict{...}`
-Enables strict error handling inside the block only. A `$math{...}` expression that fails to parse or evaluate becomes a hard error instead of silently producing an empty string: the failing expression emits nothing, `papagaio_process_text` returns `NULL`, and `papagaio_last_error` reports the failing expression. The CLI prints `Error: <message>` to stderr and exits with status 1. Blocks may be nested; the previous mode is restored when the block ends, and the error state is reset on the next top-level call.
+An unknown list operation or invalid argument count inside this block makes `papagaio_process_text` return `NULL`. `papagaio_last_error` reports the first error. The CLI prints `Error: <message>` to stderr and exits with status 1. Blocks may be nested; the previous mode is restored when the block ends, and the error state is reset on the next top-level call.
 
 ### Examples
 ```text
 $once{ $pattern{A}{10} A }        → 10 (A remains unbound in outer scope)
-$never{ $math{2+3} }              → $math{2+3}
-$strict{ $math{2 + 2} }           → 4
-$strict{ $math{1 + } }            → hard error (no output)
+$never{$L$list{,}$head}           → $L$list{,}$head
+$strict{$L$from{a,b}$L$list{,}$head} → a
+$strict{$L$list{,}$fold{seed}}    → hard error (missing body)
 ```
 
 ## Flow Control Operators

@@ -7,28 +7,18 @@ $A$from{......}
 $B$from{...}
 
 $R$from{}
+$ERROR$from{}
 
-$IS_ADD$from{$OP$compare{ADD}$then{1}$else{0}}
-$IS_SUB$from{$OP$compare{SUB}$then{1}$else{0}}
-$IS_MUL$from{$OP$compare{MUL}$then{1}$else{0}}
-$IS_DIV$from{$OP$compare{DIV}$then{1}$else{0}}
+$OP$compare{ADD}$then{$R$from{$A$list{}$append{$B}}}
+$OP$compare{SUB}$then{$R$from{$B$list{}$fold{$A}{$acc$list{}$tail}}}
+$OP$compare{MUL}$then{$R$from{$A$list{}$fold{}{$acc$list{}$append{$B}}}}
 
-$repeat{$IS_ADD}{
-  $R$from{$A$B}
-}
-
-$repeat{$IS_SUB}{
-  $R$from{$A$slice{$B$list{}$count}}
-}
-
-$repeat{$IS_MUL}{
-  $repeat{$B$list{}$count}{$L$from{$R,$A}$R$from{$L$list{,}$join{}}}
-}
-
-$repeat{$IS_DIV}{
-  $X$from{$A}
-  $Y$from{$B}
-  $while{.}{$IS_NOT_EMPTY$from{$X$then{1}$else{0}}$repeat{$IS_NOT_EMPTY}{$X$from{$X$slice{$Y$list{}$count}}$R$from{$R.}}$X$then{.}$else{STOP}}
+$OP$compare{DIV}$then{
+  $B$list{}$is_empty$then{$ERROR$from{Division by zero}}
+  $B$then{
+    $LEFT$from{$B}
+    $R$from{$A$list{}$fold{}{$LEFT$from{$LEFT$list{}$tail}$LEFT$list{}$is_empty$then{$LEFT$from{$B}$acc.}$else{$acc}}}
+  }
 }
 
 ------------------------------------------------------------
@@ -36,5 +26,5 @@ OPERATOR: $OP
 VALUE A:  $A$list{}$count ($A)
 VALUE B:  $B$list{}$count ($B)
 ------------------------------------------------------------
-RESULT:   $R$list{}$count ($R)
+RESULT:   $ERROR$else{$R$list{}$count ($R)}
 ============================================================

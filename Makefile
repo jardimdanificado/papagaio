@@ -43,7 +43,6 @@ else
   LDFLAGS =
   LDFLAGS += -ldl -rdynamic
 endif
-LDFLAGS += -lm
 
 TARGET_SO = papagaio$(SO_EXT)
 TARGET_A  = libpapagaio.a
@@ -63,7 +62,7 @@ INCDIR     ?= $(PREFIX)/include
 
 all: $(TARGET_SO) $(TARGET_A) $(TARGET_BIN)
 
-%.o: %.c
+%.o: %.c src/papagaio.h
 	$(CC) -c $(CFLAGS) -fPIC -o $@ $<
 
 $(TARGET_SO): $(OBJ)

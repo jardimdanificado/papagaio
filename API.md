@@ -1,6 +1,6 @@
-# Papagaio & Louro API Documentation
+# Papagaio API Documentation
 
-Papagaio is built as a highly extensible text-processing engine written in C, fully exportable to JavaScript/Node.js and browsers via WebAssembly. It integrates the Louro mathematical and logical evaluation engine.
+Papagaio is a text-processing engine written in C, available to JavaScript/Node.js and browsers via WebAssembly.
 
 This document describes the API and CLI usage for both the C core and the JavaScript/Wasm integration.
 
@@ -8,7 +8,7 @@ This document describes the API and CLI usage for both the C core and the JavaSc
 
 ## 1. C API (libpapagaio)
 
-The C API allows you to embed Papagaio and Louro into any native application. It is primarily defined in `papagaio.h`.
+The C API allows you to embed Papagaio into any native application. It is defined in `papagaio.h`.
 
 ### Lifecycle Management
 
@@ -99,22 +99,16 @@ papagaio_has_modifier(ctx, "mymod");   // → 1 (true)
 papagaio_clear_modifiers(ctx);         // Remove all modifiers
 ```
 
-### Extending Louro (Mathematical and Logical Operations)
+### Processing lists
 
-The Louro engine supports registering custom functions, operators, and logical blocks directly into the mathematical evaluator. The macros automatically detect arity (0-16 arguments) and handle closure pointers.
+List operations use the same text API. The following left fold concatenates a list of markers twice. See [List Operations](README.md#list-operations-list) for the syntax and scoping rules.
 
 ```c
-#include <math.h>
-
-double my_custom_add(double a, double b) {
-    return a + b;
-}
-
-// Register a standard function: $math{ my_add(10, 20) }
-louro_register(ctx, "my_add", my_custom_add);
-
-// Register an infix operator: $math{ 10 # 20 }
-louro_register_infix(ctx, "#", my_custom_add, 15); // Precedence 15
+const char source[] = "$A$from{x,x}$B$from{x,x,x}"
+                      "$A$list{,}$fold{}{$acc$list{,}$append{$B}}";
+char *result = papagaio_process_text(ctx, source, sizeof(source) - 1);
+// result: "x,x,x,x,x,x"
+free(result);
 ```
 
 ---

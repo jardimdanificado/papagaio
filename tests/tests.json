@@ -428,9 +428,9 @@
     },
     {
       "id": 73,
-      "name": "Priority system: side effects order",
+      "name": "Priority system: outer priority 1 redefines X after priority 0 and its children",
       "code": "$priority$0{$pattern{X}{1} $priority$1{$pattern{X}{2}}} $priority$1{$pattern{X}{3}} X",
-      "expected": "2"
+      "expected": "3"
     },
     {
       "id": 74,
@@ -932,75 +932,75 @@
     },
     {
       "id": 157,
-      "name": "Basic Math Addition",
-      "code": "$math{2 + 2}",
-      "expected": "4"
+      "name": "List: head and tail preserve the source and dynamic separator",
+      "code": "$sep$from{::}$L$from{a::b::c}$L$list{$sep}$head|$L$list{$sep}$tail|$L",
+      "expected": "a|b::c|a::b::c"
     },
     {
       "id": 158,
-      "name": "Math Precedence",
-      "code": "$math{2 + 3 * 4}",
-      "expected": "14"
+      "name": "List: empty head, tail, map and filter; fold returns its seed",
+      "code": "$L$from{}$L$list{,}$head|$L$list{,}$tail|$L$list{,}$map{bad}|$L$list{,}$filter{bad}|$L$list{,}$fold{seed}{bad}|$L$list{,}$is_empty",
+      "expected": "||||seed|1"
     },
     {
       "id": 159,
-      "name": "Math Variable Injection",
-      "code": "$A$from{5}$math{$A * $A}",
-      "expected": "25"
+      "name": "List: singleton tail and text conditionals",
+      "code": "$L$from{one}$T$from{$L$list{,}$tail}$L$list{,}$is_empty$then{bad}$else{full}|$T$list{,}$is_empty$then{empty}$else{bad}|$L$list{,}$head$compare{one}$then{yes}$else{no}",
+      "expected": "full|empty|yes"
     },
     {
       "id": 160,
-      "name": "Math Advanced Function",
-      "code": "$math{sqrt(9)}",
-      "expected": "3"
+      "name": "List: append concatenates two lists without mutation",
+      "code": "$A$from{a,b}$B$from{c,d}$A$list{,}$append{$B}|$A|$B|$A$list{,}$append{}|$E$list{,}$append{$B}|$E$list{,}$append{}",
+      "expected": "a,b,c,d|a,b|c,d|a,b|c,d|"
     },
     {
       "id": 161,
-      "name": "Math Comparison",
-      "code": "$math{10 > 5}",
-      "expected": "1"
+      "name": "List: map and filter read lexical variables and preserve order",
+      "code": "$L$from{a,b,a}$match$from{a}$L$list{,}$map{[$item]}|$L$list{,}$filter{$item$compare{$match}}|$L",
+      "expected": "[a],[b],[a]|a,a|a,b,a"
     },
     {
       "id": 162,
-      "name": "Math Complex Precedence and Parentheses",
-      "code": "$math{((10 + 5) * (3 - 1)) / (2 ^ 2)}",
-      "expected": "7.5"
+      "name": "List: fold left evaluates the seed once and restores bindings",
+      "code": "$item$from{outer}$acc$from{old}$S$from{one,two}$L$from{a,b}$L$list{,}$fold{$S$list{,}$shift}{$acc/$item}|$item|$acc|$S",
+      "expected": "one/a/b|outer|old|two"
     },
     {
       "id": 163,
-      "name": "Math Functions and Negative Numbers",
-      "code": "$math{abs(-10) + sin(0) * cos(0) == 10}",
-      "expected": "1"
+      "name": "List: nested folds restore outer accumulator and item",
+      "code": "$L$from{a,b}$M$from{xy}$L$list{,}$fold{}{$acc($M$list{}$fold{}{$acc$item}:$item)}",
+      "expected": "(xy:a)(xy:b)"
     },
     {
       "id": 164,
-      "name": "Math Floating Point Variable Injection",
-      "code": "$X$from{5.5}$Y$from{4.5}$math{sqrt($X^2 + $Y^2 - 0.5)}",
-      "expected": "7.07107"
+      "name": "List: unary addition and multiplication",
+      "code": "$a$from{x,x}$b$from{x,x,x}$a$list{,}$append{$b}|$a$list{,}$fold{}{$acc$list{,}$append{$b}}",
+      "expected": "x,x,x,x,x|x,x,x,x,x,x"
     },
     {
       "id": 165,
-      "name": "Math Logic Gates Chaining",
-      "code": "$math{(1 < 2) + (3 > 1) + (5 == 5) + (10 != 10)}",
-      "expected": "3"
+      "name": "List: adjacent variables and prefix collisions in byte mode",
+      "code": "$i$from{ignored}$a$from{xx}$b$from{xxx}$a$list{}$fold{}{$acc$b}|$b$list{}$map{$item!}|$a$list{}$tail",
+      "expected": "xxxxxx|x!x!x!|x"
     },
     {
       "id": 166,
-      "name": "Math Silent Error Handling",
-      "code": "X$math{5 + *}Y",
-      "expected": "XY"
+      "name": "Removed arithmetic commands are ordinary text",
+      "code": "$math{2+3}|$add{2}{3}|$sub{3}{1}|$mul{2}{3}|$div{6}{2}",
+      "expected": "$math{2+3}|$add{2}{3}|$sub{3}{1}|$mul{2}{3}|$div{6}{2}"
     },
     {
       "id": 167,
       "name": "Lazy evaluation inside pattern replacement block",
-      "code": "$pattern{$a + $b}{$once{$math{$a + $b}}} 2 + 3",
-      "expected": " 5"
+      "code": "$pattern{$a + $b}{$once{$L$from{$a,$b}$L$list{,}$join{-}}} 2 + 3",
+      "expected": "2-3"
     },
     {
       "id": 168,
       "name": "Lazy evaluation with variable lookup inside pattern replacement",
-      "code": "$x$from{10} $pattern{CALC}{$once{$math{$x + 5}}} CALC",
-      "expected": " 15"
+      "code": "$x$from{apple,pear} $pattern{PICK}{$once{$x$list{,}$head}} PICK",
+      "expected": "apple"
     },
     {
       "id": 169,
@@ -1010,9 +1010,9 @@
     },
     {
       "id": 170,
-      "name": "Nested pattern matching with lazy mathematical evaluation",
-      "code": "$pattern{Y}{X} $pattern{X}{$once{$math{10 + 10}}} Y",
-      "expected": "20"
+      "name": "Nested pattern matching with lazy list evaluation",
+      "code": "$pattern{Y}{X} $pattern{X}{$once{$L$from{a,b}$L$list{,}$tail}} Y",
+      "expected": "b"
     },
     {
       "id": 171,
@@ -1023,67 +1023,67 @@
     {
       "id": 172,
       "name": "Lazy evaluation within custom delimiters",
-      "code": "$changesymbols{$}{[}{]}{?}$pattern[$a + $b][$once[$math{$a + $b}]] 10 + 20",
-      "expected": "30"
+      "code": "$changesymbols{$}{[}{]}{?}$pattern[$a + $b][$once[$L$from{$a,$b}$L$list{,}$join{-}]] 10 + 20",
+      "expected": "10-20"
     },
     {
-      "name": "Math: Logical AND",
-      "code": "$math{1 && 1} | $math{1 && 0}",
-      "expected": "1 | 0",
+      "name": "List: distinguish zero items from one empty item",
+      "code": "$L$from{}$L$list{,}$is_empty|$L$list{,}$push{}$L$list{,}$is_empty|$L$list{,}$count|$L$list{,}$map{[$item]}|$L$list{,}$pop|$L$list{,}$is_empty",
+      "expected": "1||1|[]||1",
       "id": 173
     },
     {
-      "name": "Math: Conditional Expressions (Quaternary)",
-      "code": "$math{if 10 > 5 then 100 else 200 end} | $math{if 2 > 5 then 100 else 200 end}",
-      "expected": "100 | 200",
+      "name": "List: mapped separators remain inside one item",
+      "code": "$L$from{a,b}$M$from{$L$list{,}$map{$item,$item}}$M$list{,}$count|$M$list{,}$head|$M$list{,}$get{-1}",
+      "expected": "2|a,a|b,b",
       "id": 174
     },
     {
-      "name": "Math: Advanced Built-in Functions",
-      "code": "$math{2^3} | $math{sqrt(16)} | $math{abs(-10)}",
-      "expected": "8 | 4 | 10",
+      "name": "List: push escapes quotes and a multibyte separator; join decodes",
+      "code": "$L$from{}$L$list{::}$push{a::\"b\"}{c:}{d}$L$list{::}$count|$L$list{::}$join{|}",
+      "expected": "3|a::\"b\"|c:|d",
       "id": 175
     },
     {
-      "name": "Math: Sequencing and Conditionals",
-      "code": "$math{10; 20} | $math{if 20 > 10 then 20 else 10 end}",
-      "expected": "20 | 20",
+      "name": "List: filter uses text truthiness including zero",
+      "code": "$L$from{a,,b}$L$list{,}$filter{0}|$L$list{,}$filter{$item}|$L$list{,}$filter{}",
+      "expected": "a,,b|a,b|",
       "id": 176
     },
     {
-      "name": "Math: Trigonometry Basic",
-      "code": "$math{sin(0)} | $math{cos(0)}",
-      "expected": "0 | 1",
+      "name": "List: iteration visits a snapshot even if the source is changed",
+      "code": "$L$from{a,b}$L$list{,}$fold{}{$L$list{,}$push{x}$acc$item}|$L",
+      "expected": "ab|a,b,x,x",
       "id": 177
     },
     {
-      "name": "Math: Modulo Operator",
-      "code": "$math{10 % 3} | $math{20 % 7}",
-      "expected": "1 | 6",
+      "name": "List: nested map restores outer item and caller binding",
+      "code": "$item$from{out}$L$from{ab,c}$L$list{,}$map{$item$list{}$map{($item)}=$item}|$item",
+      "expected": "(a)(b)=ab,(c)=c|out",
       "id": 178
     },
     {
-      "name": "Math: Logical Conditionals (Ternary equivalent)",
-      "code": "$math{(1 > 0) * 10 + (1 <= 0) * 20} | $math{(0 > 0) * 10 + (0 <= 0) * 20}",
-      "expected": "10 | 20",
+      "name": "List: do not evaluate unselected branches or empty loop bodies",
+      "code": "$R$from{ok}$E$from{}$E$list{,}$map{$R$list{,}$push{bad}}$E$list{,}$is_empty$then{empty}$else{$R$list{,}$push{bad}}|$R",
+      "expected": "empty|ok",
       "id": 179
     },
     {
-      "name": "Math: Complex Nested Equations",
-      "code": "$math{sqrt(3^2 + 4^2)}",
-      "expected": "5",
+      "name": "List: unary subtraction saturates at zero via tail",
+      "code": "$A$from{xxx}$B$from{xx}$B$list{}$fold{$A}{$acc$list{}$tail}|$A$list{}$fold{$B}{$acc$list{}$tail}",
+      "expected": "x|",
       "id": 180
     },
     {
-      "name": "Math: Floating point precision and variables",
-      "code": "$x$from{2.5} $y$from{3.5} $math{$x * $y}",
-      "expected": "8.75",
+      "name": "List: custom delimiters in map and filter",
+      "code": "$changesymbols{$}{[}{]}{?}$L$from[a,b]$L$list[,]$map[($item)]|$L$list[,]$filter[$item$compare[b]]",
+      "expected": "(a),(b)|b",
       "id": 181
     },
     {
-      "name": "Math: Multiple function arguments with spacing",
-      "code": "$math{atan2( 15 , 15 )} | $math{atan2( 0 , -1 )}",
-      "expected": "0.785398 | 3.14159",
+      "name": "List: tail preserves a single trailing empty item",
+      "code": "$L$from{a,}$T$from{$L$list{,}$tail}$T$list{,}$count|$T$list{,}$is_empty$then{empty}$else{full}",
+      "expected": "1|full",
       "id": 182
     },
     {
@@ -1094,14 +1094,14 @@
     },
     {
       "name": "Default: Pattern Generates Command (Dead String)",
-      "code": "$pattern{MACRO}{$math{2+3}} MACRO",
-      "expected": "$math{2+3}",
+      "code": "$pattern{MACRO}{$L$list{,}$head} MACRO",
+      "expected": "$L$list{,}$head",
       "id": 184
     },
     {
       "name": "$once: Pattern Generates Command",
-      "code": "$pattern{MACRO}{$once{$math{2+3}}} MACRO",
-      "expected": "5",
+      "code": "$pattern{MACRO}{$once{$L$from{a,b}$L$list{,}$head}} MACRO",
+      "expected": "a",
       "id": 185
     },
     {
@@ -1118,14 +1118,14 @@
     },
     {
       "name": "$once: Nested once top-down passing",
-      "code": "$once{$once{$math{10+10}}}",
-      "expected": "20",
+      "code": "$once{$once{$L$from{a,b}$L$list{,}$tail}}",
+      "expected": "b",
       "id": 188
     },
     {
       "name": "$once: Substitution inside $once before execution",
-      "code": "$pattern{MACRO}{10} $once{$sigil$math{MACRO + 5}}",
-      "expected": "15",
+      "code": "$pattern{MACRO}{a,b} $once{$sigil$L$from{MACRO}$sigil$L$list{,}$tail}",
+      "expected": "b",
       "id": 189
     },
     {
@@ -1136,8 +1136,8 @@
     },
     {
       "name": "$normalize: Basic command evaluation",
-      "code": "$normalize{$math{5+5}}",
-      "expected": "10",
+      "code": "$normalize{$L$from{a,b}$L$list{,}$head}",
+      "expected": "a",
       "id": 191
     },
     {
@@ -1155,8 +1155,8 @@
     {
       "id": 194,
       "name": "Execution Control: $never escapes evaluation completely",
-      "code": "$pattern{MACRO}{10} MACRO $never{ $pattern{OTHER}{20} $math{2+3} MACRO }",
-      "expected": "10  $pattern{OTHER}{20} $math{2+3} MACRO "
+      "code": "$pattern{MACRO}{10} MACRO $never{ $pattern{OTHER}{20} $L$list{,}$head MACRO }",
+      "expected": "10  $pattern{OTHER}{20} $L$list{,}$head MACRO "
     },
     {
       "id": 195,
