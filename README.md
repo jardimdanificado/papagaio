@@ -31,6 +31,49 @@ free(out);
 papagaio_close(ctx);
 ```
 
+### Single-header C distribution
+
+```sh
+make header             # generates dist/papagaio.h
+make test_header        # strict C11 build and functional tests
+```
+
+Copy `dist/papagaio.h` into your project. Define `PAPAGAIO_IMPLEMENTATION` in exactly one C source file:
+
+```c
+#define PAPAGAIO_IMPLEMENTATION
+#include "papagaio.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+int main(void)
+{
+    Papagaio *ctx = papagaio_open();
+    if (!ctx) return 1;
+    const char *input = "$pattern{hello}{hi} hello";
+    char *out = papagaio_process_text(ctx, input, strlen(input));
+    if (!out) {
+        papagaio_close(ctx);
+        return 1;
+    }
+    puts(out);
+    free(out);
+    papagaio_close(ctx);
+    return 0;
+}
+```
+
+From the Papagaio repository, save this example as `example.c` and build it with:
+
+```sh
+cc -std=c11 -O2 -Idist example.c -o example
+```
+
+Other source files include `papagaio.h` without the implementation macro. Compile the implementation as C11; C++ callers can use the declarations. Do not also compile `src/papagaio.c` or link `libpapagaio.a` into that executable.
+
+Generation requires Python 3 (`PYTHON=python3` by default). The generated header requires only the C standard library. It bundles the core, not CLI filesystem commands or the optional integer extension. The canonical sources remain `src/papagaio.c` and `src/papagaio.h`; regenerate after editing them.
+
 ---
 
 ## Pattern Syntax

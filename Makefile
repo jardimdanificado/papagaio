@@ -7,11 +7,13 @@
 #   make test       build + run teste.lua
 #   make install    copy .so to LUA_LIBDIR (user-local by default)
 #   make clean      remove build artifacts
+#   make header     generate standalone dist/papagaio.h
 #
 CC         ?= cc
 AR         ?= ar
 RANLIB     ?= ranlib
 WINDRES    ?= windres
+PYTHON     ?= python3
 
 # ── Platform ────────────────────────────────────────────────────────────
 UNAME_S := $(shell uname -s)
@@ -51,6 +53,7 @@ INTEGERS = integers$(SO_EXT)
 INT_DIR = extensions/integers
 SRC       = src/papagaio.c
 OBJ       = $(SRC:.c=.o)
+HEADER    = dist/papagaio.h
 
 LUA_BIN    ?= lua
 PREFIX     ?= $(HOME)/.local
@@ -60,7 +63,7 @@ LIBDIR     ?= $(PREFIX)/lib
 INCDIR     ?= $(PREFIX)/include
 
 # ── Targets ─────────────────────────────────────────────────────────────
-.PHONY: all clean test install static integers test_integers
+.PHONY: all clean test install static integers test_integers header test_header
 
 all: $(TARGET_SO) $(TARGET_A) $(TARGET_BIN)
 
@@ -79,6 +82,14 @@ $(TARGET_BIN): src/main.c $(TARGET_A)
 
 static: $(TARGET_A)
 
+header: $(HEADER)
+
+$(HEADER): src/papagaio.h $(SRC) scripts/generate-header.py
+	$(PYTHON) scripts/generate-header.py src/papagaio.h $(SRC) $@
+
+test_header: header
+	$(PYTHON) tests/test_header.py --cc '$(CC)' $(HEADER)
+
 integers: $(INTEGERS)
 
 $(INTEGERS): $(INT_DIR)/integers.c $(INT_DIR)/plugin.c $(INT_DIR)/integers.h src/papagaio.h
@@ -89,7 +100,7 @@ test_integers: $(TARGET_BIN) $(INTEGERS)
 
 test: test_c test_node
 
-test_c: $(TARGET_A) $(TARGET_BIN) test_integers
+test_c: $(TARGET_A) $(TARGET_BIN) test_integers test_header
 	$(CC) $(CFLAGS) -o tests/test_bin tests/test.c $(TARGET_A) $(LDFLAGS)
 	@echo "=== Starting Papagaio C Tests ==="
 	./tests/test_bin

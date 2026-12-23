@@ -18,3 +18,4 @@ plugins/mquickjs/mjs_stdlib_gen
 /tests/test_document_bin
 /tests/test_set_discard_bin
 /log.txt
+/dist/papagaio.h

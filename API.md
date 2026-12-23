@@ -10,6 +10,12 @@ This document describes the API and CLI usage for both the C core and the JavaSc
 
 The C API allows you to embed Papagaio into any native application. It is defined in `papagaio.h`.
 
+### Single-header build
+
+Run `make header` to generate the standalone `dist/papagaio.h` from the canonical C sources. Define `PAPAGAIO_IMPLEMENTATION` before including it in exactly one C translation unit. All other C or C++ files include it without that macro. The implementation compiles as ISO C11 and uses only the C standard library; do not also link a separate copy of the core. See the [complete example](README.md#single-header-c-distribution).
+
+The public API, callback ownership, and context semantics are unchanged. CLI host commands and optional extensions remain separate. Use `make test_header` to compile the generated file in isolation, check repeated includes across two translation units, and run the functional suite.
+
 ### Lifecycle Management
 
 ```c

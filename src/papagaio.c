@@ -1,4 +1,3 @@
-#define _DEFAULT_SOURCE
 #include "papagaio.h"
 #include <stdbool.h>
 #include <ctype.h>
@@ -8,6 +7,15 @@
 #include <string.h>
 #include <stdint.h>
 #include <limits.h>
+
+/* Keep the core usable in ISO C11 without POSIX feature-test macros. */
+static char *pap_strdup(const char *text)
+{
+    size_t size = strlen(text) + 1;
+    char *copy = (char *)malloc(size);
+    if (copy) memcpy(copy, text, size);
+    return copy;
+}
 
 typedef struct { const char *ptr; size_t len; } StrView;
 typedef struct { char *data; size_t len; size_t cap; } StrBuf;
@@ -202,7 +210,7 @@ static void pap_set_error(Papagaio *ctx, const char *fmt, ...)
     char buf[256];
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    ctx->error_msg = strdup(buf);
+    ctx->error_msg = pap_strdup(buf);
 }
 
 /* =========================================================================
@@ -1324,7 +1332,7 @@ static char *pap_var_lookup(Papagaio *ctx, const Symbols *sym,
     while (s) {
         for (int i = 0; i < s->rule_count; i++) {
             if (s->rules[i].m && strcmp(s->rules[i].m, pat) == 0) {
-                result = strdup(s->rules[i].r);
+                result = pap_strdup(s->rules[i].r);
                 break;
             }
         }
@@ -1434,7 +1442,7 @@ static void pap_var_set_scope(Papagaio *ctx, const Symbols *sym, Scope *scope,
     for (int ri = 0; ri < scope->rule_count; ri++) {
         if (scope->rules[ri].m && strcmp(scope->rules[ri].m, pat_str) == 0) {
             free(scope->rules[ri].r);
-            scope->rules[ri].r = strdup(new_value);
+            scope->rules[ri].r = pap_strdup(new_value);
             free(pat_str);
             return;
         }
@@ -1446,7 +1454,7 @@ static void pap_var_set_scope(Papagaio *ctx, const Symbols *sym, Scope *scope,
                       sizeof(PatternPair) * scope->rule_cap);
     }
     scope->rules[scope->rule_count].m = pat_str;
-    scope->rules[scope->rule_count].r = strdup(new_value);
+    scope->rules[scope->rule_count].r = pap_strdup(new_value);
     scope->rules[scope->rule_count].scope_mode = SCOPE_AUTO;
     scope->rules[scope->rule_count].is_variable = true;
     scope->rule_count++;
@@ -1496,7 +1504,7 @@ Scope *found_scope = NULL;
 
     if (found_scope) {
         free(found_scope->rules[found_idx].r);
-        found_scope->rules[found_idx].r = strdup(new_value);
+        found_scope->rules[found_idx].r = pap_strdup(new_value);
         free(pat_str);
     } else {
         free(pat_str);
@@ -1636,7 +1644,7 @@ static char *pap_process_sv(Papagaio *ctx, const Symbols *sym, StrView sv)
     char *out = pap_process_text_impl(ctx, tmp, sv.len, *sym);
     ctx->disable_patterns--;
     free(tmp);
-    return out ? out : strdup("");
+    return out ? out : pap_strdup("");
 }
 
 /* Bind data as local variables, never splice it into the body as source.
@@ -1677,7 +1685,7 @@ static void pap_list_op(Papagaio *ctx, const Symbols *sym,
 {
     /* --- Look up current variable value --- */
     char *var_val = pap_var_lookup(ctx, sym, name, nlen);
-    if (!var_val) var_val = strdup("");
+    if (!var_val) var_val = pap_strdup("");
 
     /* --- Split into parts --- */
     int count = 0;
@@ -2015,7 +2023,7 @@ static char *pap_process_impl(const char *input,
 
     StrBuf out; sb_init(&out);
     Papagaio *ctx = pap_get_lazy_ctx();
-    char *prepared = strdup(input);
+    char *prepared = pap_strdup(input);
     char *preprocessed = resolve_preprocessor(ctx, prepared, &sym); free(prepared);
     char *dispatched = dispatch_commands(ctx, preprocessed, &sym); free(preprocessed);
 
@@ -2079,7 +2087,7 @@ int papagaio_register_command_ex(Papagaio *ctx, const char *name, PapCommandHand
         ctx->cmd_cap = ctx->cmd_cap ? ctx->cmd_cap << 1 : 8;
         ctx->commands = (RegisteredCommand *)realloc(ctx->commands, sizeof(RegisteredCommand) * ctx->cmd_cap);
     }
-    ctx->commands[ctx->cmd_count].name = strdup(name);
+    ctx->commands[ctx->cmd_count].name = pap_strdup(name);
     ctx->commands[ctx->cmd_count].handler = handler;
     ctx->commands[ctx->cmd_count].userdata = ud;
     ctx->commands[ctx->cmd_count].mode = mode;
@@ -2112,7 +2120,7 @@ int papagaio_register_modifier(Papagaio *ctx, const char *name, PapModifierHandl
         ctx->mod_cap = ctx->mod_cap ? ctx->mod_cap << 1 : 8;
         ctx->modifiers = (RegisteredModifier *)realloc(ctx->modifiers, sizeof(RegisteredModifier) * ctx->mod_cap);
     }
-    ctx->modifiers[ctx->mod_count].name = strdup(name);
+    ctx->modifiers[ctx->mod_count].name = pap_strdup(name);
     ctx->modifiers[ctx->mod_count].handler = handler;
     ctx->modifiers[ctx->mod_count].userdata = ud;
     ctx->mod_count++;
@@ -2406,21 +2414,21 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                 arg = pap_process_sv(ctx, sym, blk);
 
                             if (is_cmp) {
-                                if (strcmp(cur_val, arg) != 0) { free(cur_val); cur_val = strdup(""); }
+                                if (strcmp(cur_val, arg) != 0) { free(cur_val); cur_val = pap_strdup(""); }
                             } else if (is_then) {
                                 if (cur_val[0] != '\0') { free(cur_val); cur_val = arg; arg = NULL; }
-                                else { free(cur_val); cur_val = strdup(""); }
+                                else { free(cur_val); cur_val = pap_strdup(""); }
                             } else if (is_else) {
                                 if (cur_val[0] == '\0') { free(cur_val); cur_val = arg; arg = NULL; }
                             } else if (is_byte) {
                                 int code = atoi(arg);
                                 char b[2] = {(char)code, '\0'};
-                                free(cur_val); cur_val = strdup(b);
+                                free(cur_val); cur_val = pap_strdup(b);
                             } else if (is_find) {
                                 char *pat_str = pap_process_sv(ctx, sym, blk);
                                 Pattern p; memset(&p, 0, sizeof(p)); parse_pattern_ex(pat_str, &p, sym);
                                 Match m; memset(&m, 0, sizeof(m)); m.ctx = ctx;
-                                char *match_res = strdup("");
+                                char *match_res = pap_strdup("");
                                 for (int s = 0; cur_val[s]; s++) {
                                     if (match_pattern(ctx, cur_val, (int)strlen(cur_val), &p, s, &m)) {
                                         free(match_res);
@@ -2437,12 +2445,12 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                 char *pat_str = pap_process_sv(ctx, sym, blk);
                                 Pattern p; memset(&p, 0, sizeof(p)); parse_pattern_ex(pat_str, &p, sym);
                                 Match m; memset(&m, 0, sizeof(m)); m.ctx = ctx;
-                                char *idx_res = strdup("");
+                                char *idx_res = pap_strdup("");
                                 for (int s = 0; cur_val[s]; s++) {
                                     if (match_pattern(ctx, cur_val, (int)strlen(cur_val), &p, s, &m)) {
                                         free(idx_res);
                                         char nbuf[32]; snprintf(nbuf, sizeof(nbuf), "%d", m.start);
-                                        idx_res = strdup(nbuf);
+                                        idx_res = pap_strdup(nbuf);
                                         free_match(&m);
                                         break;
                                     }
@@ -2481,7 +2489,7 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                         }
                                     }
                                     if (!replaced) {
-                                        free(cur_val); cur_val = strdup("");
+                                        free(cur_val); cur_val = pap_strdup("");
                                     }
                                     free_pattern(&p); free(rep_str);
                                 }
@@ -2498,7 +2506,7 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                         free(tmp);
                                     }
                                 }
-                                free(cur_val); cur_val = strdup("");
+                                free(cur_val); cur_val = pap_strdup("");
                             } else if (is_while || is_until) {
                                 StrView pat_blk = blk;
                                 char *pat_str = pap_process_sv(ctx, sym, pat_blk);
@@ -2510,7 +2518,7 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                     StrView code_blk;
                                     j3 = (size_t)extract_block(src, (int)j3, so_f, sc_f, &code_blk);
                                     StrBuf comb; sb_init(&comb);
-                                    char *last_res = strdup("");
+                                    char *last_res = pap_strdup("");
                                     while (!ctx->error_msg) {
                                         char *iter = pap_process_sv(ctx, sym, code_blk);
                                         Match m; m.ctx = ctx;
@@ -2528,7 +2536,7 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                     }
                                     free(cur_val);
                                     if (is_while) { cur_val = last_res; sb_free(&comb); }
-                                    else { cur_val = strdup(comb.data); sb_free(&comb); free(last_res); }
+                                    else { cur_val = pap_strdup(comb.data); sb_free(&comb); free(last_res); }
                                 }
                                 free_pattern(&pat);
                             }
@@ -2810,11 +2818,11 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                             cur_val = list_value;
                             cp = j;
                         } else if (cur_is_flow) {
-                            cur_val = strdup("");
+                            cur_val = pap_strdup("");
                             cp = i; /* Start from the current $ to pick up the first op */
                         } else {
                             cur_val = pap_var_lookup(ctx, sym, src + ks, klen);
-                            if (!cur_val) cur_val = strdup("");
+                            if (!cur_val) cur_val = pap_strdup("");
                             cp = j; /* Start from the $ after the name */
                         }
 
@@ -2852,10 +2860,10 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                 arg = pap_process_sv(ctx, sym, blk);
 
                             if (is_cmp) {
-                                if (strcmp(cur_val, arg) != 0) { free(cur_val); cur_val = strdup(""); }
+                                if (strcmp(cur_val, arg) != 0) { free(cur_val); cur_val = pap_strdup(""); }
                             } else if (is_then) {
                                 if (cur_val[0] != '\0') { free(cur_val); cur_val = arg; arg = NULL; }
-                                else { free(cur_val); cur_val = strdup(""); }
+                                else { free(cur_val); cur_val = pap_strdup(""); }
                             } else if (is_else) {
                                 if (cur_val[0] == '\0') { free(cur_val); cur_val = arg; arg = NULL; }
                             } else if (is_byte) {
@@ -2873,7 +2881,7 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                 char *pat_str = pap_process_sv(ctx, sym, blk);
                                 Pattern p; memset(&p, 0, sizeof(p)); parse_pattern_ex(pat_str, &p, sym);
                                 Match m; memset(&m, 0, sizeof(m)); m.ctx = ctx;
-                                char *match_res = strdup("");
+                                char *match_res = pap_strdup("");
                                 for (int s = 0; cur_val[s]; s++) {
                                     if (match_pattern(ctx, cur_val, (int)strlen(cur_val), &p, s, &m)) {
                                         free(match_res);
@@ -2906,7 +2914,7 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                 if (end < 0) end = len_cv + end;
                                 if (start < 0) start = 0;
                                 if (end > len_cv) end = len_cv;
-                                char *slice_res = strdup("");
+                                char *slice_res = pap_strdup("");
                                 if (start < end) {
                                     slice_res = (char*)malloc((size_t)(end - start + 1));
                                     memcpy(slice_res, cur_val + start, (size_t)(end - start));
@@ -2917,12 +2925,12 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                 char *pat_str = pap_process_sv(ctx, sym, blk);
                                 Pattern p; memset(&p, 0, sizeof(p)); parse_pattern_ex(pat_str, &p, sym);
                                 Match m; memset(&m, 0, sizeof(m)); m.ctx = ctx;
-                                char *idx_res = strdup("");
+                                char *idx_res = pap_strdup("");
                                 for (int s = 0; cur_val[s]; s++) {
                                     if (match_pattern(ctx, cur_val, (int)strlen(cur_val), &p, s, &m)) {
                                         free(idx_res);
                                         char nbuf[32]; snprintf(nbuf, sizeof(nbuf), "%d", m.start);
-                                        idx_res = strdup(nbuf);
+                                        idx_res = pap_strdup(nbuf);
                                         free_match(&m);
                                         break;
                                     }
@@ -2961,7 +2969,7 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                         }
                                     }
                                     if (!replaced) {
-                                        free(cur_val); cur_val = strdup("");
+                                        free(cur_val); cur_val = pap_strdup("");
                                     }
                                     free_pattern(&p); free(rep_str);
                                 }
@@ -2978,7 +2986,7 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                         free(tmp);
                                     }
                                 }
-                                free(cur_val); cur_val = strdup("");
+                                free(cur_val); cur_val = pap_strdup("");
                             } else if (is_while) {
                                 StrView pat_blk = blk;
                                 char *pat_str = pap_process_sv(ctx, sym, pat_blk);
@@ -2988,7 +2996,7 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                 if (j3 < len && str_pfx(src + j3, sym->open)) {
                                     StrView code_blk;
                                     j3 = (size_t)extract_block(src, (int)j3, so_f, sc_f, &code_blk);
-                                    char *last_res = strdup("");
+                                    char *last_res = pap_strdup("");
                                     while (!ctx->error_msg) {
                                         char *iter = pap_process_sv(ctx, sym, code_blk);
                                         Match m; m.ctx = ctx;
@@ -3012,7 +3020,7 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                                 if (j3 < len && str_pfx(src + j3, sym->open)) {
                                     StrView code_blk;
                                     j3 = (size_t)extract_block(src, (int)j3, so_f, sc_f, &code_blk);
-                                    char *last_res = strdup("");
+                                    char *last_res = pap_strdup("");
                                     while (!ctx->error_msg) {
                                         char *iter = pap_process_sv(ctx, sym, code_blk);
                                         Match m; m.ctx = ctx;
@@ -3184,10 +3192,10 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
 
 static char *dispatch_nested(Papagaio *ctx, const char *src, const Symbols *sym, int depth)
 {
-    if (!ctx || !src) return src ? strdup(src) : NULL;
+    if (!ctx || !src) return src ? pap_strdup(src) : NULL;
     if (depth > 64) {
         pap_set_error(ctx, "command nesting exceeds 64 levels");
-        return strdup("");
+        return pap_strdup("");
     }
     StrBuf out; sb_init(&out);
     size_t i = 0, len = strlen(src);
@@ -3302,7 +3310,7 @@ static char *dispatch_nested(Papagaio *ctx, const char *src, const Symbols *sym,
         sb_append_char(&out, src[i++]);
     }
     
-    char *result = strdup(out.data);
+    char *result = pap_strdup(out.data);
     sb_free(&out);
 
     if (depth) return result;
@@ -3333,7 +3341,7 @@ static char *dispatch_nested(Papagaio *ctx, const char *src, const Symbols *sym,
             sb_append_char(&out2, result[k]);
         }
         free(result);
-        result = strdup(out2.data);
+        result = pap_strdup(out2.data);
         sb_free(&out2);
     }
 
@@ -3496,7 +3504,7 @@ static char *handle_priorities(Papagaio *ctx, const char *src, size_t len, const
         if (chunks[j].is_priority_block == 1) { // priority
             chunks[j].result = papagaio_process_text(ctx, chunks[j].content, strlen(chunks[j].content));
         } else if (chunks[j].is_priority_block == 2) { // never
-            chunks[j].result = strdup(chunks[j].content ? chunks[j].content : "");
+            chunks[j].result = pap_strdup(chunks[j].content ? chunks[j].content : "");
         } else { // normal text
             const char *chunk_text = src + chunks[j].start;
             size_t chunk_len = chunks[j].end - chunks[j].start;
@@ -3518,7 +3526,7 @@ static char *handle_priorities(Papagaio *ctx, const char *src, size_t len, const
     }
     free(chunks);
     
-    char *final_res = strdup(out.data);
+    char *final_res = pap_strdup(out.data);
     sb_free(&out);
     return final_res;
 }
@@ -3727,7 +3735,7 @@ static char *pap_process_text_impl(Papagaio *ctx, const char *input, size_t len,
                             evaluated_r = papagaio_process_text(ctx, r, strlen(r));
                             ctx->disable_patterns--;
                         } else {
-                            evaluated_r = strdup(r);
+                            evaluated_r = pap_strdup(r);
                         }
                         sb_append_n(&out, evaluated_r, strlen(evaluated_r));
                         free(evaluated_r);
@@ -3740,7 +3748,7 @@ static char *pap_process_text_impl(Papagaio *ctx, const char *input, size_t len,
                 }
             }
             free_pattern(&pat);
-            char *next_cur = strdup(out.data);
+            char *next_cur = pap_strdup(out.data);
             sb_free(&out);
             free(cur);
             cur = next_cur;
