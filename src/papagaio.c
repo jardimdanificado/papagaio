@@ -92,6 +92,7 @@ typedef struct {
     char        *name;
     PapCommandHandler handler;
     void        *userdata;
+    PapCommandMode mode;
 } RegisteredCommand;
 
 typedef struct {
@@ -2067,6 +2068,11 @@ void papagaio_clear_modifiers(Papagaio *ctx)
 
 int papagaio_register_command(Papagaio *ctx, const char *name, PapCommandHandler handler, void *ud)
 {
+    return papagaio_register_command_ex(ctx, name, handler, ud, PAP_COMMAND_RAW);
+}
+
+int papagaio_register_command_ex(Papagaio *ctx, const char *name, PapCommandHandler handler, void *ud, PapCommandMode mode)
+{
     if (!ctx) return -1;
     if (!name || !handler) return -1;
     if (ctx->cmd_count >= ctx->cmd_cap) {
@@ -2076,10 +2082,15 @@ int papagaio_register_command(Papagaio *ctx, const char *name, PapCommandHandler
     ctx->commands[ctx->cmd_count].name = strdup(name);
     ctx->commands[ctx->cmd_count].handler = handler;
     ctx->commands[ctx->cmd_count].userdata = ud;
+    ctx->commands[ctx->cmd_count].mode = mode;
     ctx->cmd_count++;
     return 0;
 }
 
+void papagaio_command_error(Papagaio *ctx, const char *name, const char *message)
+{
+    pap_set_error(ctx, "$%s: %s", name, message);
+}
 
 
 void papagaio_clear_commands(Papagaio *ctx)
@@ -2196,13 +2207,18 @@ void papagaio_get_args(Papagaio *ctx, int *argc, char ***argv)
     if (argv) *argv = ctx->argv;
 }
 
+static int command_index(Papagaio *ctx, const char *name, size_t len)
+{
+    for (int i = 0; i < ctx->cmd_count; i++) {
+        const char *key = ctx->commands[i].name;
+        if (strlen(key) == len && !memcmp(key, name, len)) return i;
+    }
+    return -1;
+}
+
 int papagaio_has_command(Papagaio *ctx, const char *name)
 {
-    if (!ctx) return 0;
-    for (int i = 0; i < ctx->cmd_count; i++) {
-        if (strcmp(ctx->commands[i].name, name) == 0) return 1;
-    }
-    return 0;
+    return ctx && name && command_index(ctx, name, strlen(name)) >= 0;
 }
 
 char *papagaio_process(const char *input, ...)
@@ -2694,6 +2710,30 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
                     }
                 }
 
+                /* Evaluate a value command early only if it feeds a flow chain.
+                   Otherwise preserve the host's command dispatch order. */
+                int cmd_index = command_index(ctx, src + ks, klen);
+                if (!list_value && cmd_index >= 0 && ctx->commands[cmd_index].mode == PAP_COMMAND_VALUE &&
+                    !strcmp(sym->sigil, "$")) {
+                    size_t end = j;
+                    StrView so = {sym->open, strlen(sym->open)}, sc = {sym->close, strlen(sym->close)};
+                    for (;;) {
+                        size_t start = end;
+                        while (start < len && isspace((unsigned char)src[start])) start++;
+                        if (start >= len || !sv_pfx(src + start, so)) break;
+                        StrView block;
+                        end = (size_t)extract_block(src, (int)start, so, sc, &block);
+                    }
+                    size_t op = end;
+                    if (str_pfx(src + end, "$then") || str_pfx(src + end, "$else")) op += 5;
+                    else if (str_pfx(src + end, "$compare")) op += 8;
+                    while (op < len && isspace((unsigned char)src[op])) op++;
+                    if (op > end && sv_pfx(src + op, so)) {
+                        list_value = pap_process_sv(ctx, sym, (StrView){src + i, end - i});
+                        j = end;
+                    }
+                }
+
                 /* ---- Flow control: $compare{}, $then{}, $else{} ----
                  * Three entry points:
                  *   A) $NAME$compare/then/else{...}  -- NAME is a known variable
@@ -3121,16 +3161,7 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
 
                 /* Direct Variable Support: $NAME aliasing $args$NAME
                    Only resolve if it's not a known command or preprocessor directive */
-                int is_cmd = 0;
-                if (ctx) {
-                    for (int ci = 0; ci < ctx->cmd_count; ci++) {
-                        if (strlen(ctx->commands[ci].name) == klen &&
-                            memcmp(ctx->commands[ci].name, src + ks, klen) == 0) {
-                            is_cmd = 1; break;
-                        }
-                    }
-                    if (!is_cmd && klen == 8 && memcmp(src + ks, "document", 8) == 0) is_cmd = 1;
-                }
+                int is_cmd = cmd_index >= 0 || (klen == 8 && memcmp(src + ks, "document", 8) == 0);
 
                 if (!is_cmd && ctx && ctx->argv) {
                     for (int k = ctx->argc - 1; k >= 0; k--) {
@@ -3151,9 +3182,13 @@ static char *resolve_preprocessor(Papagaio *ctx, const char *src, Symbols *sym)
     return out.data;
 }
 
-static char *dispatch_commands(Papagaio *ctx, const char *src, const Symbols *sym)
+static char *dispatch_nested(Papagaio *ctx, const char *src, const Symbols *sym, int depth)
 {
     if (!ctx || !src) return src ? strdup(src) : NULL;
+    if (depth > 64) {
+        pap_set_error(ctx, "command nesting exceeds 64 levels");
+        return strdup("");
+    }
     StrBuf out; sb_init(&out);
     size_t i = 0, len = strlen(src);
     size_t sl = strlen(sym->sigil);
@@ -3161,36 +3196,42 @@ static char *dispatch_commands(Papagaio *ctx, const char *src, const Symbols *sy
     StrView so = { sym->open,  strlen(sym->open)  };
     StrView sc = { sym->close, strlen(sym->close) };
 
-    while (i < len) {
-        if (src[i] == sigil) {
+    while (i < len && !ctx->error_msg) {
+        if (src[i] == sigil && str_pfx(src + i, sym->sigil)) {
             size_t j = i + sl;
             size_t ks = j;
             while (j < len && (isalnum((unsigned char)src[j]) || src[j] == '_')) j++;
             size_t klen = j - ks;
 
             if (klen > 0) {
-                int found = -1;
-                for (int ci = 0; ci < ctx->cmd_count; ci++) {
-                    if (strlen(ctx->commands[ci].name) == klen &&
-                        memcmp(ctx->commands[ci].name, src + ks, klen) == 0) {
-                        found = ci; break;
-                    }
+                int found = command_index(ctx, src + ks, klen);
+                if (depth && (found < 0 || ctx->commands[found].mode != PAP_COMMAND_VALUE)) {
+                    sb_append_n(&out, src + i, j - i);
+                    i = j;
+                    continue;
                 }
 
                 if (found >= 0) {
                     char *vargv[32]; size_t vargl[32]; int vargc = 0;
-                    while (vargc < 32) {
+                    while (vargc < 32 && !ctx->error_msg) {
                         size_t sj = j;
                         while(j < len && isspace((unsigned char)src[j])) j++;
                         if (j < len && sv_pfx(src + j, so)) {
                             StrView blk; j = (size_t)extract_block(src, (int)j, so, sc, &blk);
                             char *arg = (char*)malloc(blk.len + 1);
-                            if (arg) { memcpy(arg, blk.ptr, blk.len); arg[blk.len] = '\0'; }
-                            vargv[vargc] = arg; vargl[vargc] = blk.len; vargc++;
+                            if (!arg) { pap_set_error(ctx, "command argument allocation failed"); break; }
+                            memcpy(arg, blk.ptr, blk.len); arg[blk.len] = '\0';
+                            if (ctx->commands[found].mode == PAP_COMMAND_VALUE && strchr(arg, sigil)) {
+                                char *nested = dispatch_nested(ctx, arg, sym, depth + 1);
+                                free(arg);
+                                arg = nested;
+                                if (!arg) { pap_set_error(ctx, "command evaluation failed"); break; }
+                            }
+                            vargv[vargc] = arg; vargl[vargc] = strlen(arg); vargc++;
                         } else { j = sj; break; }
                     }
                     RegisteredCommand *cmd = &ctx->commands[found];
-                    char *res = cmd->handler(ctx, cmd->name, vargc, (const char **)vargv, vargl, cmd->userdata);
+                    char *res = ctx->error_msg ? NULL : cmd->handler(ctx, cmd->name, vargc, (const char **)vargv, vargl, cmd->userdata);
                     if (res) { sb_append_n(&out, res, strlen(res)); free(res); }
                     for (int ci = 0; ci < vargc; ci++) if (vargv[ci]) free(vargv[ci]);
                     i = j; continue;
@@ -3264,6 +3305,7 @@ static char *dispatch_commands(Papagaio *ctx, const char *src, const Symbols *sy
     char *result = strdup(out.data);
     sb_free(&out);
 
+    if (depth) return result;
     /* Pass 2: Automatic Export Attributes for papagaio_ functions */
     /* We look for "papagaio_" and if it looks like a definition at the start of a word, 
        we prepend visibility attribute. */
@@ -3487,6 +3529,37 @@ char *papagaio_process_text(Papagaio *ctx, const char *input, size_t len)
     return pap_process_text_impl(ctx, input, len, sym);
 }
 
+static char *dispatch_commands(Papagaio *ctx, const char *src, const Symbols *sym)
+{
+    return dispatch_nested(ctx, src, sym, 0);
+}
+
+/* Load leading host declarations before evaluating assignments, lists or flow.
+   Never scan inside another block. Dynamic arguments keep normal dispatch. */
+static void run_setup(Papagaio *ctx, char *src)
+{
+    char *read = src, *write = src;
+    while (!ctx->error_msg) {
+        while (isspace((unsigned char)*read)) *write++ = *read++;
+        if (*read != '$') break;
+        char *name = read + 1, *open = name;
+        while (isalnum((unsigned char)*open) || *open == '_') open++;
+        int idx = command_index(ctx, name, (size_t)(open - name));
+        if (idx < 0 || ctx->commands[idx].mode != PAP_COMMAND_SETUP) break;
+        while (isspace((unsigned char)*open)) open++;
+        if (*open != '{') break;
+        char *arg = open + 1;
+        size_t size = strcspn(arg, "${}");
+        if (arg[size] != '}') break;
+        arg[size] = '\0';
+        const char *args[] = {arg};
+        RegisteredCommand *cmd = &ctx->commands[idx];
+        free(cmd->handler(ctx, cmd->name, 1, args, &size, cmd->userdata));
+        read = arg + size + 1;
+    }
+    if (write != read) memmove(write, read, strlen(read) + 1);
+}
+
 static char *pap_process_text_impl(Papagaio *ctx, const char *input, size_t len, Symbols sym)
 {
     if (!ctx || !input) return NULL;
@@ -3508,15 +3581,6 @@ static char *pap_process_text_impl(Papagaio *ctx, const char *input, size_t len,
         push_scope(ctx);
     }
 
-    /* 0. Handle Priorities */
-    char *prio_res = handle_priorities(ctx, input, len, &sym);
-    if (prio_res) {
-        if (ctx->depth > 1 && !ctx->disable_sandbox) pop_scope(ctx);
-        ctx->depth--;
-        if (ctx->depth == 0 && ctx->error_msg) { free(prio_res); return NULL; }
-        return prio_res;
-    }
-
     char *buf = (char *)malloc(len + 1);
     if (!buf) {
         if (ctx->depth > 1 && !ctx->disable_sandbox) pop_scope(ctx);
@@ -3524,6 +3588,21 @@ static char *pap_process_text_impl(Papagaio *ctx, const char *input, size_t len,
         return NULL;
     }
     memcpy(buf, input, len); buf[len] = '\0';
+
+    if (ctx->depth == 1) {
+        run_setup(ctx, buf);
+        len = strlen(buf);
+    }
+
+    /* 0. Handle Priorities */
+    char *prio_res = handle_priorities(ctx, buf, len, &sym);
+    if (prio_res) {
+        free(buf);
+        if (ctx->depth > 1 && !ctx->disable_sandbox) pop_scope(ctx);
+        ctx->depth--;
+        if (ctx->depth == 0 && ctx->error_msg) { free(prio_res); return NULL; }
+        return prio_res;
+    }
 
     char *preprocessed = resolve_preprocessor(ctx, buf, &sym); free(buf);
     if (!preprocessed) {
@@ -3623,6 +3702,21 @@ static char *pap_process_text_impl(Papagaio *ctx, const char *input, size_t len,
             while (pos < clen) {
                 Match m; m.ctx = ctx;
                 if (match_pattern(ctx, cur, (int)clen, &pat, (int)pos, &m)) {
+                    /* A short variable such as $a must not rewrite $add{...},
+                       including calls registered later by $import. */
+                    if (s->rules[i].is_variable && (isalnum((unsigned char)cur[m.end]) || cur[m.end] == '_')) {
+                        size_t end = (size_t)m.end;
+                        while (isalnum((unsigned char)cur[end]) || cur[end] == '_') end++;
+                        size_t block = end;
+                        while (isspace((unsigned char)cur[block])) block++;
+                        size_t name = pos + strlen(sym.sigil);
+                        if (str_pfx(cur + block, sym.open) || command_index(ctx, cur + name, end - name) >= 0) {
+                            sb_append_n(&out, cur + pos, end - pos);
+                            pos = end;
+                            free_match(&m);
+                            continue;
+                        }
+                    }
                     char *r = apply_replacement_ex(s->rules[i].r, &m, &sym);
                     if (is_aliases_rule) {
                         sb_append_n(&out, r, strlen(r));

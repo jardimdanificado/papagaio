@@ -43,6 +43,13 @@ typedef int (*PapagaioPluginInit)(Papagaio *ctx);
 
 int   papagaio_has_command(Papagaio *ctx, const char *name);
 int   papagaio_register_command(Papagaio *ctx, const char *name, PapCommandHandler handler, void *ud);
+typedef enum {
+    PAP_COMMAND_RAW,    /* Default: pass argument blocks as text. */
+    PAP_COMMAND_VALUE,  /* Allow nested value calls and flow chains. */
+    PAP_COMMAND_SETUP   /* Run leading literal declarations before preprocessing. */
+} PapCommandMode;
+int   papagaio_register_command_ex(Papagaio *ctx, const char *name, PapCommandHandler handler, void *ud, PapCommandMode mode);
+void  papagaio_command_error(Papagaio *ctx, const char *name, const char *message);
 void  papagaio_clear_commands(Papagaio *ctx);
 int   papagaio_register_modifier(Papagaio *ctx, const char *name, PapModifierHandler handler, void *ud);
 int   papagaio_has_modifier(Papagaio *ctx, const char *name);

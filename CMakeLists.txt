@@ -31,6 +31,12 @@ else()
   target_link_libraries(papagaio libpapagaio)
 endif()
 
+if(UNIX)
+  add_library(integers MODULE EXCLUDE_FROM_ALL
+    extensions/integers/integers.c extensions/integers/plugin.c)
+  set_target_properties(integers PROPERTIES PREFIX "")
+endif()
+
 # Installation
 install(TARGETS papagaio DESTINATION bin)
 install(FILES src/papagaio.h DESTINATION include)

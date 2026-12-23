@@ -110,7 +110,7 @@ int main(int argc, char **argv) {
     Papagaio *ctx = papagaio_open();
     if (!ctx) return 1;
     papagaio_register_command(ctx, "include", include_command, NULL);
-    papagaio_register_command(ctx, "import", import_command, NULL);
+    papagaio_register_command_ex(ctx, "import", import_command, NULL, PAP_COMMAND_SETUP);
     papagaio_set_args(ctx, argc, argv);
 
     char *input = NULL;

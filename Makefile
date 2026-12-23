@@ -47,6 +47,8 @@ endif
 TARGET_SO = papagaio$(SO_EXT)
 TARGET_A  = libpapagaio.a
 TARGET_BIN = papagaio$(EXE_EXT)
+INTEGERS = integers$(SO_EXT)
+INT_DIR = extensions/integers
 SRC       = src/papagaio.c
 OBJ       = $(SRC:.c=.o)
 
@@ -58,7 +60,7 @@ LIBDIR     ?= $(PREFIX)/lib
 INCDIR     ?= $(PREFIX)/include
 
 # ── Targets ─────────────────────────────────────────────────────────────
-.PHONY: all clean test install static
+.PHONY: all clean test install static integers test_integers
 
 all: $(TARGET_SO) $(TARGET_A) $(TARGET_BIN)
 
@@ -77,9 +79,17 @@ $(TARGET_BIN): src/main.c $(TARGET_A)
 
 static: $(TARGET_A)
 
+integers: $(INTEGERS)
+
+$(INTEGERS): $(INT_DIR)/integers.c $(INT_DIR)/plugin.c $(INT_DIR)/integers.h src/papagaio.h
+	$(CC) $(CFLAGS) -Isrc $(SHARED_FLAGS) -o $@ $(INT_DIR)/integers.c $(INT_DIR)/plugin.c
+
+test_integers: $(TARGET_BIN) $(INTEGERS)
+	sh tests/test_integers.sh ./$(TARGET_BIN) ./$(INTEGERS)
+
 test: test_c test_node
 
-test_c: $(TARGET_A) $(TARGET_BIN)
+test_c: $(TARGET_A) $(TARGET_BIN) test_integers
 	$(CC) $(CFLAGS) -o tests/test_bin tests/test.c $(TARGET_A) $(LDFLAGS)
 	@echo "=== Starting Papagaio C Tests ==="
 	./tests/test_bin
@@ -127,7 +137,7 @@ install: $(TARGET_SO) $(TARGET_A) $(TARGET_BIN)
 
 
 clean:
-	rm -f $(TARGET_SO) $(TARGET_A) $(TARGET_BIN) $(OBJ)
+	rm -f $(TARGET_SO) $(TARGET_A) $(TARGET_BIN) $(OBJ) $(INTEGERS)
 	rm -rf dist/
 
 wasm: src/papagaio.c src/papagaio.h

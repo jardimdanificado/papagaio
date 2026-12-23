@@ -444,6 +444,35 @@ $PRODUCT$list{,}$count     → 6
 
 [The unary calculator](examples/calculator.pap) also demonstrates subtraction floored at zero and integer division. Division consumes one marker from `LEFT` per input marker. Each time `LEFT` becomes empty, it resets to the divisor and adds one marker to the quotient.
 
+### Optional integer commands
+
+Build the native plugin with `make papagaio integers` (GCC or Clang). Start a script with `$import{./integers.so}`. A leading literal import runs before assignments, lists and flow. Paths are relative to the working directory.
+
+```sh
+./papagaio -e '$import{./integers.so}$a$from{4}$b$from{5}$add{$a}{$b}'
+```
+
+The result is `9`. Each command receives one block per operand. Variables use `$a`; bare `a` is text.
+
+```text
+$import{./integers.so}
+$mul{$add{2}{3}}{4}
+$eq{$mod{7}{2}}{0}$then{even}$else{odd}
+$L$from{$range{5}}
+$L$list{,}$map{$mul{$item}{$item}}
+$L$list{,}$fold{0}{$add{$acc}{$item}}
+```
+
+The four results are `20`, `odd`, `0,1,4,9,16` and `10`.
+
+- `$add`, `$sub`, `$mul`, `$div`, `$mod` take two signed 64-bit decimal integers. Division truncates toward zero. The remainder has the dividend's sign. Invalid inputs, overflow and division by zero fail the processing call.
+- `$eq`, `$ne`, `$lt`, `$le`, `$gt`, `$ge` compare integers. They emit `1` for true and empty text for false, suitable for `$then`, `$else` and `$filter`.
+- `$and{a}{b}`, `$or{a}{b}`, `$not{a}` treat zero and empty text as false. Both operands are evaluated. Use `$then` and `$else` for lazy branches. Papagaio's textual `$then` treats the string `0` as nonempty.
+- `$range{stop}`, `$range{start}{stop}` and `$range{start}{stop}{step}` produce comma-separated integers, excluding `stop`. Defaults: start `0`, step `1`. Use a negative step to descend. The limit is 1,000,000 items.
+- `$seed{42}` resets the context's deterministic sequence. `$random{min}{max}` includes both endpoints. The default seed is `0`. Use `$priority$0{$seed{42}}` to seed before a list body or `$from` runs.
+
+Run `make test_integers` to check the plugin. Embedded hosts can [register the extension directly](API.md#optional-integer-extension).
+
 ---
 
 ## Execution Control (`$once`, `$normalize`, `$never`, `$strict`)

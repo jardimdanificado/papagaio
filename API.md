@@ -83,6 +83,18 @@ char *my_command(Papagaio *ctx, const char *name, int argc, const char **argv, c
 papagaio_register_command(ctx, "mycmd", my_command, NULL);
 ```
 
+`papagaio_register_command_ex(ctx, name, handler, userdata, mode)` also accepts a command mode:
+
+- `PAP_COMMAND_RAW` matches `papagaio_register_command`: arguments reach the handler without recursive command dispatch.
+- `PAP_COMMAND_VALUE` evaluates nested value commands in its arguments, left to right, up to 64 levels. A value call can feed `$compare`, `$then` or `$else` directly. These chains run during preprocessing, before ordinary dispatch.
+- `PAP_COMMAND_SETUP` runs consecutive leading declarations with one literal `{argument}` before preprocessing. The host discards their return text. The CLI uses this for `$import`; dynamic paths and later calls retain normal dispatch order.
+
+A handler may return `NULL` to emit nothing. To fail the processing call, first call `papagaio_command_error(ctx, name, message)`. The top-level call returns `NULL`; `papagaio_last_error(ctx)` retains the first error.
+
+#### Optional integer extension
+
+Compile `extensions/integers/integers.c` alongside the host, include `extensions/integers/integers.h` and call `papagaio_install_integers(ctx)` once after `papagaio_open()`. It returns zero on success. The context owns the random sequence. `plugin.c` supplies the separate dynamic entry point for `integers.so`. See [integer commands](README.md#optional-integer-commands).
+
 #### Modifiers
 
 ```c
